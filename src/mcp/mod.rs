@@ -724,7 +724,7 @@ impl crate::app::Editor {
         if live_write {
             // A live Team Create write lands on other people's screens: it gets
             // its own line in the log, apart from the call's start and end.
-            super::audit::record("live_write", None, &job.client, def.name, Some(&job.args), None, None, Some("this call reaches a live Team Create session"));
+            audit::record("live_write", None, &job.client, def.name, Some(&job.args), None, None, Some("this call reaches a live Team Create session"));
         }
         let dry = def.name == "apply_project" && job.args.get("dry_run").and_then(|d| d.as_bool()).unwrap_or(true);
         let writes = def.write && !dry;
