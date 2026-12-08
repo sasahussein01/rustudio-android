@@ -1321,20 +1321,47 @@ impl Editor {
             let mut auto = self.mcp.settings.auto_approve;
             if ui.checkbox(&mut auto, RichText::new("Auto-approve everything the agent does").size(12.5).strong()).changed() {
                 self.mcp.settings.auto_approve = auto;
+                let mut flipped: Vec<&str> = Vec::new();
                 if auto {
                     // The switch is the person's explicit grant, so the groups
                     // it needs are turned on with it, and shown as on.
                     let g = &mut self.mcp.settings.groups;
-                    g.read = true;
-                    g.edit = true;
-                    g.places = true;
-                    g.account = true;
+                    for (on, flag, label) in [
+                        (g.read, 0, Group::Read.label()),
+                        (g.edit, 1, Group::Edit.label()),
+                        (g.places, 2, Group::Places.label()),
+                        (g.account, 3, Group::Account.label()),
+                    ] {
+                        if !on {
+                            flipped.push(label);
+                            match flag {
+                                0 => g.read = true,
+                                1 => g.edit = true,
+                                2 => g.places = true,
+                                _ => g.account = true,
+                            }
+                        }
+                    }
                 }
+                super::audit::record(
+                    "setting",
+                    None,
+                    "the person, in the MCP panel",
+                    "auto_approve",
+                    None,
+                    Some(true),
+                    Some(&format!(
+                        "Auto-approve turned {}. Tool groups turned on with it: {}.",
+                        if auto { "ON" } else { "OFF" },
+                        if flipped.is_empty() { "none (they were already on)".to_string() } else { flipped.join(", ") }
+                    )),
+                    Some("the agent's reach changed here"),
+                );
                 changed = true;
             }
             ui.label(
                 RichText::new(if self.mcp.settings.auto_approve {
-                    "On: no write waits for you, including save, publish, upload and creating places. Turning it on also turned on Edit, Open and save, and Roblox account. Live Team Create writes keep their own switch. Every call is recorded in full in the Activity tab and in the log the agent can read back (activity_log). Publishing and uploading cannot be undone; document edits can."
+                    "On: no write waits for you, including save, publish, upload and creating places. Turning it on also turned on the switches \"Edit the place\", \"Open and save places\" and \"Roblox account (save, publish, create places)\" under Allowed tools; turn any of them off there. \"Live Team Create writes\" keeps its own switch. Every call is recorded in full in the Activity tab and in the log the agent can read back (activity_log). Publishing and uploading cannot be undone; document edits can."
                 } else {
                     "Off. Writes follow the setting above. Turning this on lets the agent save, publish, upload and create places without asking."
                 })
