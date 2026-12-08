@@ -519,12 +519,48 @@ impl Editor {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "The tunnel is kept alive in the background by a notification service and a wake lock, so an agent can still reach this window with the screen off. While another app is in front, tunnel_status, read_errors, get_tree, get_source and the Roblox account reads still answer, and upload_asset still uploads when it is not asked to set the asset on an instance; every other tool waits until rustudio is back in front. If Android stops the service anyway, allow rustudio to ignore battery optimisation:",
+                        "The tunnel is kept alive in the background by a notification service and a wake lock, so an agent can still reach this window with the screen off. While another app is in front, tunnel_status, read_errors, read_output, get_tree, get_source, get_properties, grep_scripts, asset_info and the Roblox account reads still answer, upload_asset still uploads when it is not asked to set the asset on an instance, and queue_write holds an edit until you come back; every other tool waits until rustudio is back in front. If Android stops the service anyway, allow rustudio to ignore battery optimisation:",
                     )
                     .small(),
                 );
                 if ui.button(RichText::new("Keep it running in the background").size(12.0)).clicked() {
                     super::tunnel::open_battery_settings();
+                }
+            }
+
+            // What became of the writes an agent queued while the app was away.
+            let (waiting, applied, refused) = (
+                self.mcp.queue.iter().filter(|q| q.state == "waiting").count(),
+                self.mcp.queue.iter().filter(|q| q.state == "applied").count(),
+                self.mcp.queue.iter().filter(|q| q.state == "rejected").count(),
+            );
+            if waiting > 0 || applied > 0 || refused > 0 {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Agent writes").size(12.0).strong().color(t.text));
+                if waiting > 0 {
+                    ui.label(RichText::new(format!("{waiting} waiting to be applied")).small().color(t.text));
+                }
+                if applied > 0 || refused > 0 {
+                    ui.label(RichText::new(format!("{applied} landed, {refused} refused")).small().color(t.text));
+                }
+                if let Some(d) = &self.mcp.drain {
+                    let reachable = self.game.doc.undo_len() >= d.undo_len;
+                    let (state, colour) = if d.mixed {
+                        ("Paused: you edited this place while it was applying, so the block is mixed with your edits.".to_string(), t.warning)
+                    } else if !reachable {
+                        ("Stopped: the undo history no longer reaches the start of the block, so nothing more was applied.".to_string(), t.warning)
+                    } else if let Some(why) = &d.stopped {
+                        (format!("{} (checkpoint {})", why, d.checkpoint), t.text)
+                    } else {
+                        ("Applying now, one entry a frame.".to_string(), t.text)
+                    };
+                    ui.label(RichText::new(state).small().color(colour));
+                    if reachable {
+                        ui.label(RichText::new("One undo takes back the whole block.").small().color(t.text));
+                    }
+                }
+                if let Some(err) = self.mcp.queue.iter().rev().find_map(|q| q.error.clone()) {
+                    ui.label(RichText::new(err).small().color(t.warning));
                 }
             }
 

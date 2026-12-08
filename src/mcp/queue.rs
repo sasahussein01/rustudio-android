@@ -95,6 +95,9 @@ pub struct Queued {
 /// The drain that is running, and what it is anchored to.
 pub struct Drain {
     pub checkpoint: u64,
+    /// The undo stack length at the start: the block is undoable while the
+    /// history still reaches it, whatever the checkpoint list did.
+    pub undo_len: usize,
     /// The document revision right after the last entry: a different revision
     /// means someone else changed the place while the drain ran.
     pub expected: u64,
@@ -108,21 +111,28 @@ pub fn file() -> Option<PathBuf> {
     Some(rustudio_core::android_dirs::state_dir().join("mcp_write_queue.json"))
 }
 
+/// Whether a tool may be queued at all, without touching the editor: used by
+/// the background path, which has no document to look at.
+pub fn check(name: &str) -> Result<&'static ToolDef, String> {
+    let def = super::tools::find(name).ok_or_else(|| format!("Unknown tool {name}"))?;
+    if !(def.write || def.doc_write) {
+        return Err(format!("{name} does not change anything, so there is nothing to queue: call it now."));
+    }
+    if NOT_UNDOABLE.contains(&name) {
+        return Err(format!(
+            "{name} changes something a checkpoint cannot undo (the account, a file, or a live server), so it cannot be queued: a block that looks undoable but is not would be worse than waiting. Call it when rustudio is in front."
+        ));
+    }
+    Ok(def)
+}
+
 impl Editor {
     pub(crate) fn mcp_queue_call(&mut self, tool: &str, a: &J) -> R<Step> {
         match tool {
             "queue_write" => {
                 let inner = a.get("tool").and_then(|v| v.as_str()).ok_or("tool: the write tool to queue")?.to_string();
                 let args = a.get("args").cloned().unwrap_or_else(|| json!({}));
-                let def = super::tools::find(&inner).ok_or_else(|| format!("Unknown tool {inner}"))?;
-                if !(def.write || def.doc_write) {
-                    return Err(format!("{inner} does not change anything, so there is nothing to queue: call it now."));
-                }
-                if NOT_UNDOABLE.contains(&inner.as_str()) {
-                    return Err(format!(
-                        "{inner} changes something a checkpoint cannot undo (the account, a file, or a live server), so it cannot be queued: a block that looks undoable but is not would be worse than waiting. Call it when rustudio is in front."
-                    ));
-                }
+                let def = check(&inner)?;
                 if self.mcp_is_live() {
                     return Err("The open place is a live Team Create session: a queued edit would reach every collaborator and could not be undone for them. Nothing was queued; call it when rustudio is in front.".into());
                 }
@@ -144,6 +154,7 @@ impl Editor {
                 let id = self.mcp.next_queue_id;
                 self.mcp.next_queue_id += 1;
                 self.mcp.queue.push(Queued { id, tool: inner.clone(), args, at: now, state: "waiting".into(), result: None, error: None });
+                self.mcp.drain = None;
                 self.save_queue();
                 let ahead = self.mcp.queue.iter().filter(|q| q.state == "waiting" && q.id < id).count();
                 Ok(ToolResult::json(&json!({
@@ -175,11 +186,12 @@ impl Editor {
                 let block = match &self.mcp.drain {
                     None => json!({ "state": "not running" }),
                     Some(d) => {
-                        let reachable = self.game.doc.undo_len() >= self.checkpoint_undo_len(d.checkpoint);
+                        let reachable = self.game.doc.undo_len() >= d.undo_len;
                         json!({
                             "state": if d.mixed { "paused, mixed with the person's own edits" } else if let Some(why) = &d.stopped { why } else { "draining" },
                             "checkpoint": d.checkpoint,
                             "checkpoint_reachable": reachable,
+                            "checkpoint_recorded": self.mcp.checkpoints.iter().any(|c| c.id == d.checkpoint),
                             "mixed": d.mixed,
                         })
                     }
@@ -197,16 +209,18 @@ impl Editor {
         }
     }
 
-    fn checkpoint_undo_len(&self, id: u64) -> usize {
-        self.mcp.checkpoints.iter().find(|c| c.id == id).map_or(0, |c| c.undo_len)
-    }
-
     /// Drains one entry per frame while the app is in front, starting with a
     /// checkpoint so the whole block is one rollback away.
     pub(crate) fn mcp_queue_tick(&mut self) {
+        self.adopt_inbox();
         let waiting = self.mcp.queue.iter().any(|q| q.state == "waiting");
         if !waiting {
-            self.mcp.drain = None;
+            // The block stays on show: the panel says what became of it.
+            if let Some(d) = self.mcp.drain.as_mut() {
+                if d.stopped.is_none() && !d.mixed {
+                    d.stopped = Some("the block drained".into());
+                }
+            }
             return;
         }
         if self.mcp.drain.is_none() {
@@ -219,7 +233,8 @@ impl Editor {
                 at: super::settings::unix_now(),
             };
             self.mcp.checkpoints.push(cp);
-            self.mcp.drain = Some(Drain { checkpoint: id, expected: self.game.doc.revision, mixed: false, stopped: None });
+            let mark = self.game.doc.undo_len();
+            self.mcp.drain = Some(Drain { checkpoint: id, undo_len: mark, expected: self.game.doc.revision, mixed: false, stopped: None });
             self.save_queue();
         }
         let Some(drain) = self.mcp.drain.as_ref() else { return };
@@ -234,10 +249,11 @@ impl Editor {
             self.save_queue();
             return;
         }
-        let (checkpoint, ) = (self.mcp.drain.as_ref().map(|d| d.checkpoint).unwrap_or(0),);
+        let checkpoint = self.mcp.drain.as_ref().map(|d| d.checkpoint).unwrap_or(0);
+        let block_undo = self.mcp.drain.as_ref().map(|d| d.undo_len).unwrap_or(0);
         // The undo history is trimmed by size: when the mark is gone the block
         // is no longer undoable, so nothing more is applied.
-        if self.game.doc.undo_len() < self.checkpoint_undo_len(checkpoint) {
+        if self.game.doc.undo_len() < block_undo {
             let reason = format!("Stopped: the undo history no longer reaches checkpoint {checkpoint}, so the rest could not be undone");
             for q in self.mcp.queue.iter_mut().filter(|q| q.state == "waiting") {
                 q.state = "rejected".into();
@@ -270,6 +286,25 @@ impl Editor {
                 self.save_queue();
             }
         }
+    }
+
+    /// Takes the writes the background path queued while no frame was running.
+    fn adopt_inbox(&mut self) {
+        let items = {
+            let Ok(mut s) = self.mcp.shared.lock() else { return };
+            if s.inbox.is_empty() {
+                return;
+            }
+            std::mem::take(&mut s.inbox)
+        };
+        for mut q in items {
+            let id = self.mcp.next_queue_id;
+            self.mcp.next_queue_id += 1;
+            q.id = id;
+            self.mcp.queue.push(q);
+        }
+        self.mcp.drain = None;
+        self.save_queue();
     }
 
     /// Writes the queue next to the app's state, so an app that closes with

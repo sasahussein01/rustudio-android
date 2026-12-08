@@ -107,6 +107,8 @@ pub struct Shared {
     pub info: J,
     /// What the link can say about itself without the editor's frame.
     pub bg: BgStatus,
+    /// Writes queued while no frame was running: the editor adopts them.
+    pub inbox: Vec<super::queue::Queued>,
 }
 
 /// The agent link's own state, kept current by the panel every frame so
@@ -541,7 +543,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset" | "queue_write") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -562,6 +564,40 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
         }
     }
     match tool {
+        // Queued here, not in the editor: the editor runs no frames in the
+        // background, so there is nothing to dispatch to.
+        "queue_write" => {
+            let inner = args.get("tool").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let targs = args.get("args").cloned().unwrap_or_else(|| json!({}));
+            if let Err(why) = super::queue::check(&inner) {
+                return Some(ToolResult::error(why));
+            }
+            let Ok(mut s) = shared.lock() else {
+                return Some(ToolResult::error("rustudio is shutting down"));
+            };
+            if s.inbox.len() >= 100 {
+                return Some(ToolResult::error(format!(
+                    "The queue already holds {} writes. Wait until rustudio drains them before queueing more.",
+                    s.inbox.len()
+                )));
+            }
+            s.inbox.push(super::queue::Queued {
+                id: 0,
+                tool: inner.clone(),
+                args: targs,
+                at: super::settings::unix_now(),
+                state: "waiting".into(),
+                result: None,
+                error: None,
+            });
+            let n = s.inbox.len();
+            return Some(ToolResult::json(&json!({
+                "queued": true,
+                "tool": inner,
+                "waiting": n,
+                "note": "It runs the moment rustudio is back in front, in order, starting from a checkpoint. write_queue shows what happened to each entry.",
+            })));
+        }
         "tunnel_status" => {
             let refused: Vec<J> = bg
                 .refused
