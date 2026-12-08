@@ -515,6 +515,19 @@ impl Editor {
                 });
             });
 
+            if ts.running && cfg!(target_os = "android") {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "The tunnel is kept alive in the background by a notification service and a wake lock, so an agent can still reach this window with the screen off. If Android stops it anyway, allow rustudio to ignore battery optimisation:",
+                    )
+                    .small(),
+                );
+                if ui.button(RichText::new("Keep it running in the background").size(12.0)).clicked() {
+                    super::tunnel::open_battery_settings();
+                }
+            }
+
             if ts.connecting {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Opening public tunnel and registering with relay…").small().color(t.warning));

@@ -832,6 +832,7 @@ public class RustudioActivity extends NativeActivity {
         try {
             Intent intent = new Intent(this, McpTunnelService.class);
             if (active) {
+                requestNotificationPermission();
                 intent.setAction(McpTunnelService.ACTION_START);
                 if (Build.VERSION.SDK_INT >= 26) {
                     startForegroundService(intent);

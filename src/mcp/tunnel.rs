@@ -205,6 +205,23 @@ fn android_tunnel_service(active: bool) {
 #[cfg(not(target_os = "android"))]
 fn android_tunnel_service(_active: bool) {}
 
+/// Opens Android's battery-optimisation page for this app: the setting that
+/// decides whether the tunnel service survives with the screen off.
+#[cfg(target_os = "android")]
+pub fn open_battery_settings() {
+    use jni::jni_str;
+    let res = crate::android::jni::with_activity(|env, activity| {
+        env.call_method(activity, jni_str!("openBatteryOptimizationSettings"), jni_str!("()V"), &[])?;
+        Ok(())
+    });
+    if let Err(e) = res {
+        log::warn!("mcp tunnel: could not open the battery settings: {e}");
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_battery_settings() {}
+
 fn run_tunnel(
     local_port: u16,
     stop: Arc<AtomicBool>,
