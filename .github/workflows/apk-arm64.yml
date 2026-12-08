@@ -122,3 +122,5 @@ jobs:
           path: dist/rustudio-v*-arm64-v8a-release.apk
           if-no-files-found: error
           retention-days: 14
+
+# Triggered builds produce a signed arm64-v8a APK artifact named rustudio-arm64-apk.
