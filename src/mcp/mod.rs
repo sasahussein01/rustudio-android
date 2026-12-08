@@ -27,6 +27,7 @@ mod assets;
 mod checkpoints;
 mod cloud;
 mod errors;
+mod snapshot;
 pub mod eclipse;
 mod exec;
 mod exec_extra;
@@ -482,7 +483,19 @@ impl crate::app::Editor {
     /// Keeps the link's own state current for the tools that answer without
     /// a frame (server.rs `background_tool`), so they still work with the app
     /// in the background and the editor's window gone.
-    pub fn sync_background_status(&self) {
+    pub fn sync_background_status(&self, idle: bool) {
+        // A warm copy for the read tools: refreshed when the document changed
+        // and the person is not mid-gesture, so editing never stutters.
+        let rev = self.game.doc.revision;
+        let tree_rev = self.game.doc.tree_revision;
+        let due = {
+            let guard = self.mcp.shared.lock().ok();
+            match guard.as_ref().and_then(|s| s.bg.snap.as_ref()) {
+                None => true,
+                Some(sn) => (sn.revision != rev || sn.tree_revision != tree_rev) && sn.at.elapsed() >= Duration::from_secs(2) && idle,
+            }
+        };
+        let fresh = if due { Some(std::sync::Arc::new(snapshot::Snap::build(&self.game.doc))) } else { None };
         let ts = self.mcp.tunnel_state();
         let next = self.mcp.output.next;
         let changed = self.mcp.shared.lock().map(|s| s.bg.errors_next != next).unwrap_or(false);
@@ -502,6 +515,10 @@ impl crate::app::Editor {
         bg.last_check_at = ts.last_check_at;
         bg.last_check_ok = ts.last_check_ok;
         bg.groups = Group::ALL.iter().filter(|g| self.mcp.settings.groups.allows(**g)).map(|g| g.key()).collect();
+        bg.live_revision = rev;
+        if let Some(sn) = fresh {
+            bg.snap = Some(sn);
+        }
         bg.key_groups = self
             .mcp
             .settings
@@ -529,7 +546,7 @@ impl crate::app::Editor {
     }
 
     pub fn mcp_tick(&mut self, ctx: &egui::Context) {
-        self.sync_background_status();
+        self.sync_background_status(ctx.input(|i| i.events.is_empty()));
         let keep = crate::layout_store::enabled(&self.harness);
         self.mcp.init(keep);
         self.mcp.sync_server(ctx);
