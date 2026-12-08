@@ -134,4 +134,66 @@ impl Snap {
         let id = text.rsplit('/').next().filter(|s| s.chars().all(|c| c.is_ascii_digit())).map(|s| s.to_string());
         Ok(json!({ "path": super::tree::path(&self.doc, r), "class": class, "property": prop, "value": text, "asset_id": id }))
     }
+
+    /// get_properties, answered from the snapshot. Live playback values (a
+    /// Sound's position, an AudioPlayer's state) come from the editor's audio
+    /// engine, so they are left out and the answer says so instead of
+    /// returning a stale number as if it were live.
+    pub fn get_properties(&self, a: &J) -> Result<J, String> {
+        let path = a.get("path").and_then(|v| v.as_str()).ok_or("path: an instance")?;
+        let r = super::tree::resolve(&self.doc, path)?;
+        let doc = &self.doc;
+        let inst = doc.dom.get_by_ref(r).ok_or("gone")?;
+        let class = inst.class.to_string();
+        let mut props = serde_json::Map::new();
+        let mut attributes = J::Null;
+        let mut tags = J::Null;
+        let wanted: Option<Vec<String>> = a.get("properties").and_then(|p| p.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+        match &wanted {
+            Some(names) => {
+                for n in names {
+                    let v = doc.prop(r, n.as_str()).map(|v| super::tree::value_json(&class, n.as_str(), &v)).unwrap_or(J::Null);
+                    props.insert(n.clone(), v);
+                }
+            }
+            None => {
+                let mut names: Vec<_> = inst.properties.keys().copied().collect();
+                names.sort_by(|x, y| x.as_str().cmp(y.as_str()));
+                for n in names {
+                    let v = &inst.properties[&n];
+                    match (n.as_str(), v) {
+                        ("Source", rbx_dom_weak::types::Variant::String(src)) => {
+                            props.insert("Source".into(), json!(format!("<{} lines, {} bytes: get_source>", src.lines().count(), src.len())));
+                        }
+                        ("Attributes" | "Tags", _) => {}
+                        _ => {
+                            props.insert(n.to_string(), super::tree::value_json(&class, n.as_str(), v));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rbx_dom_weak::types::Variant::Attributes(at)) = inst.properties.get(&rbx_dom_weak::ustr("Attributes")) {
+            let mut m = serde_json::Map::new();
+            for (k, v) in at.iter() {
+                m.insert(k.clone(), super::tree::attribute_json(v));
+            }
+            attributes = J::Object(m);
+        }
+        if let Some(rbx_dom_weak::types::Variant::Tags(t)) = inst.properties.get(&rbx_dom_weak::ustr("Tags")) {
+            tags = json!(t.iter().collect::<Vec<_>>());
+        }
+        Ok(json!({
+            "path": super::tree::path(doc, r),
+            "id": super::tree::id(r),
+            "class": class,
+            "name": inst.name,
+            "children": inst.children().len(),
+            "properties": props,
+            "attributes": attributes,
+            "tags": tags,
+            "live_values": false,
+            "note": "Read from a snapshot: values a running sound or audio player reports (IsPlaying, TimePosition, IsLoaded) are not in it. Those need rustudio in front.",
+        }))
+    }
 }

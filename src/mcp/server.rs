@@ -541,7 +541,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -584,7 +584,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 "calls": bg.calls,
                 "last_call_seconds_ago": secs(bg.last_call),
                 "refused_while_backgrounded": refused,
-                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors", "get_tree", "get_source", "cloud_list_experiences", "cloud_list_places", "cloud_versions", "upload_asset (without apply_to)"],
+                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors", "read_output", "get_tree", "get_source", "get_properties", "grep_scripts", "asset_info", "cloud_list_experiences", "cloud_list_places", "cloud_versions", "upload_asset (without apply_to)"],
                 "note": if foreground {
                     "rustudio is in the foreground: every tool runs."
                 } else {
@@ -724,6 +724,16 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 "snapshot": { "age_seconds": secs(bg.out_at), "complete": foreground },
             })))
         }
+        "get_properties" => match bg.snap.clone() {
+            None => Some(ToolResult::error("rustudio has not taken a snapshot of the place yet, so properties cannot be read while the app is in the background. Bring it to the front for a moment and call again.")),
+            Some(sn) => Some(match sn.get_properties(args) {
+                Ok(mut v) => {
+                    v["snapshot"] = sn.stamp(bg.live_revision);
+                    ToolResult::json(&v)
+                }
+                Err(e) => ToolResult::error(e),
+            }),
+        },
         _ => None,
     }
 }
@@ -748,7 +758,7 @@ fn background_refusal(shared: &Arc<Mutex<Shared>>, tool: &str) -> ToolResult {
         s.bg.refused.drain(..cut);
     }
     ToolResult::error(format!(
-        "Nothing ran: `{tool}` needs rustudio's editor window, and Android tears that window down when another app comes forward, so the call never reached the place. No change was made. Still working while rustudio is in the background: tunnel_status, read_errors, get_tree and get_source (from a snapshot the editor keeps, with its age in the answer), the Roblox account reads (cloud_list_experiences, cloud_list_places, cloud_versions) and upload_asset without apply_to. Bring rustudio back to the front and call again; tunnel_status lists what was refused in the meantime."
+        "Nothing ran: `{tool}` needs rustudio's editor window, and Android tears that window down when another app comes forward, so the call never reached the place. No change was made. Still working while rustudio is in the background: tunnel_status, read_errors, the reads (get_tree, get_source, get_properties, grep_scripts, asset_info, read_output) from a snapshot the editor keeps, with its age in every answer, the Roblox account reads (cloud_list_experiences, cloud_list_places, cloud_versions) and upload_asset without apply_to. Bring rustudio back to the front and call again; tunnel_status lists what was refused in the meantime."
     ))
 }
 
