@@ -621,13 +621,17 @@ pub fn resolve(id: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
         return None;
     }
     if let Some(rest) = id.strip_prefix("file://") {
-        return Some(PathBuf::from(rest));
+        let p = PathBuf::from(rest);
+        return if inside_private(&p) { None } else { Some(p) };
     }
     if id.contains("://") || asset_ref(id).is_some() {
         return None;
     }
     let p = PathBuf::from(id);
     if p.is_absolute() {
+        if inside_private(&p) {
+            return None;
+        }
         Some(p)
     } else if let Some(d) = doc_dir {
         Some(d.join(p))
@@ -637,6 +641,31 @@ pub fn resolve(id: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
         let dirs = opted_in_folders().lock().ok()?.clone();
         dirs.iter().map(|d| d.join(&p)).find(|f| f.is_file())
     }
+}
+
+/// True when `p` names a file inside the editor's own state or settings
+/// folders. Those hold the MCP activity log, the queue, the heartbeat and the
+/// saved settings; no asset id may reach them, from a script or otherwise.
+fn inside_private(p: &Path) -> bool {
+    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    [crate::paths::state(), crate::paths::config()]
+        .iter()
+        .any(|d| {
+            let d = d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
+            p.starts_with(&d)
+        })
+}
+
+/// The same resolution as `resolve`, for a path a script supplied. A script
+/// gets the content folders and asset ids only: `file://` and absolute paths
+/// are how a script would otherwise name any file the app can read (the
+/// editor's own state among them), so they resolve to nothing here.
+pub fn resolve_script(id: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
+    let id = id.trim();
+    if id.strip_prefix("file://").is_some() || Path::new(id).is_absolute() {
+        return None;
+    }
+    resolve(id, doc_dir)
 }
 
 pub enum Fetch {

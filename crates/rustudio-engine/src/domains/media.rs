@@ -598,7 +598,7 @@ fn start_load(id: &str, eager: bool) -> Got {
     if let Some(p) = pcm_cached(id) {
         return Got::Ready(p);
     }
-    if let Some(path) = rustudio_core::assets::resolve(id, None) {
+    if let Some(path) = rustudio_core::assets::resolve_script(id, None) {
         return match std::fs::read(&path) {
             Ok(b) => decode(id, Arc::new(b), eager),
             Err(e) => Got::Failed(format!("{}: {e}", path.display())),

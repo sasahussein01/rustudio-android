@@ -377,7 +377,7 @@ pub(super) fn call(lua: &Lua, owner: &str, name: &str, args: &MultiValue) -> mlu
         }
         "LoadLocalAsset" => {
             let uri = name_arg(args, name)?;
-            let path = rustudio_core::assets::resolve(&uri, None)
+            let path = rustudio_core::assets::resolve_script(&uri, None)
                 .ok_or_else(|| rt_err(format!("LoadLocalAsset: could not resolve '{uri}'")))?;
             let bytes = std::fs::read(&path).map_err(|e| rt_err(format!("LoadLocalAsset {uri}: {e}")))?;
             let mut dom = rustudio_core::doc::Document::decode(&bytes)
@@ -403,7 +403,7 @@ pub(super) fn call(lua: &Lua, owner: &str, name: &str, args: &MultiValue) -> mlu
         }
         "GetLocalFileContents" => {
             let uri = name_arg(args, name)?;
-            let path = rustudio_core::assets::resolve(&uri, None)
+            let path = rustudio_core::assets::resolve_script(&uri, None)
                 .ok_or_else(|| rt_err(format!("GetLocalFileContents: could not resolve '{uri}'")))?;
             let bytes = std::fs::read(&path).map_err(|e| rt_err(format!("GetLocalFileContents {uri}: {e}")))?;
             Ok(MultiValue::from_iter([Value::String(lua.create_string(bytes)?)]))
