@@ -726,6 +726,9 @@ impl crate::app::Editor {
             // its own line in the log, apart from the call's start and end.
             audit::record("live_write", None, &job.client, def.name, Some(&job.args), None, None, Some("this call reaches a live Team Create session"));
         }
+        if def.write || def.doc_write {
+            audit::protect(&job.args)?;
+        }
         let dry = def.name == "apply_project" && job.args.get("dry_run").and_then(|d| d.as_bool()).unwrap_or(true);
         let writes = def.write && !dry;
         let ask = !self.mcp.allow_all

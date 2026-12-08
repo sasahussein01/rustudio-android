@@ -585,7 +585,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
         "queue_write" => {
             let inner = args.get("tool").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let targs = args.get("args").cloned().unwrap_or_else(|| json!({}));
-            if let Err(why) = super::queue::check(&inner) {
+            if let Err(why) = super::queue::check(&inner).map(|_| ()).and_then(|_| super::audit::protect(&targs)) {
                 return Some(ToolResult::error(why));
             }
             let Ok(mut s) = shared.lock() else {

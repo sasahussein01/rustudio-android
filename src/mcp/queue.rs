@@ -133,6 +133,7 @@ impl Editor {
                 let inner = a.get("tool").and_then(|v| v.as_str()).ok_or("tool: the write tool to queue")?.to_string();
                 let args = a.get("args").cloned().unwrap_or_else(|| json!({}));
                 let def = check(&inner)?;
+                super::audit::protect(&args)?;
                 if self.mcp_is_live() {
                     return Err("The open place is a live Team Create session: a queued edit would reach every collaborator and could not be undone for them. Nothing was queued; call it when rustudio is in front.".into());
                 }
@@ -283,6 +284,10 @@ impl Editor {
         }
         let Some(idx) = self.mcp.queue.iter().position(|q| q.state == "waiting") else { return };
         let (tool, args) = (self.mcp.queue[idx].tool.clone(), self.mcp.queue[idx].args.clone());
+        // Written down before it runs: if rustudio closes in the middle, the
+        // entry reads "interrupted", not "not applied".
+        self.mcp.queue[idx].state = "applying".into();
+        self.save_queue();
         let step = self.mcp_call(&tool, &args);
         match step {
             Step::Done(r) => {
@@ -372,7 +377,9 @@ impl Editor {
         self.mcp.next_queue_id = v.get("next").and_then(|n| n.as_u64()).unwrap_or(1);
         for e in v.get("entries").and_then(|e| e.as_array()).cloned().unwrap_or_default() {
             let state = e.get("state").and_then(|s| s.as_str()).unwrap_or("waiting").to_string();
-            let (state, error) = if state == "waiting" {
+            let (state, error) = if state == "applying" {
+                ("rejected".to_string(), Some("Unknown: rustudio closed while this was being applied. It may or may not have landed; check the place before trusting either.".to_string()))
+            } else if state == "waiting" {
                 ("rejected".to_string(), Some("Not applied: rustudio closed with this still queued.".to_string()))
             } else {
                 (state, e.get("error").and_then(|x| x.as_str()).map(str::to_string))
