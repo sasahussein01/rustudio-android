@@ -1341,6 +1341,18 @@ impl Editor {
                 .small()
                 .color(if self.mcp.settings.auto_approve { t.warning } else { t.text_muted }),
             );
+            ui.add_space(8.0);
+            let mut boot = self.mcp.settings.notify_after_reboot;
+            if ui.checkbox(&mut boot, RichText::new("After the phone restarts, show a notification that opens rustudio").size(12.0)).changed() {
+                self.mcp.settings.notify_after_reboot = boot;
+                super::heartbeat::boot_flag(boot);
+                changed = true;
+            }
+            ui.label(
+                RichText::new("Android does not let an app open itself after a restart, so this is a notification you tap; the tunnel then reopens by itself if it was on. What Android will not promise: it can stop rustudio at any time (low memory, a battery saver, a force stop, an update), and some phone makers kill background apps even with the notification showing. When that happens the link is down until you open the app, and tunnel_status lists the gap.")
+                    .small()
+                    .color(t.text_muted),
+            );
             if self.mcp.allow_all {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {

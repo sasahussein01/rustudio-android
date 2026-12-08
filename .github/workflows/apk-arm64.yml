@@ -115,8 +115,16 @@ jobs:
                   f"{{{ANDROID_NS}}}exported": "false",
                   f"{{{ANDROID_NS}}}foregroundServiceType": "dataSync",
               })
+          rcls = "com.logosforgestudios.rustudio.McpBootReceiver"
+          if not [r for r in app.findall("receiver") if r.attrib.get(a_name) == rcls]:
+              rec = ET.SubElement(app, "receiver", {a_name: rcls, f"{{{ANDROID_NS}}}exported": "true"})
+              flt = ET.SubElement(rec, "intent-filter")
+              ET.SubElement(flt, "action", {a_name: "android.intent.action.BOOT_COMPLETED"})
+          boot = "android.permission.RECEIVE_BOOT_COMPLETED"
+          if not [u for u in root.findall("uses-permission") if u.attrib.get(a_name) == boot]:
+              root.insert(0, ET.Element("uses-permission", {a_name: boot}))
           tree.write(path, encoding="utf-8", xml_declaration=True)
-          print("declared", cls)
+          print("declared", cls, rcls)
           PYMANIFEST
           java -jar /tmp/apktool.jar b --use-aapt2 /tmp/apk-decoded -o /tmp/apk-patched.apk
           mv /tmp/apk-patched.apk dist/rustudio-arm64-unsigned.apk

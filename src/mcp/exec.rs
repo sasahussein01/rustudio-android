@@ -118,6 +118,7 @@ impl Editor {
             t if t.starts_with("eclipse_") => super::eclipse::luau_args(t, a).and_then(|args| self.mcp_run_luau(&args)),
             "read_errors" | "wait_for_output" | "playtest" => self.mcp_errors_call(tool, a),
             "checkpoint" | "list_checkpoints" | "rollback" => self.mcp_checkpoints_call(tool, a),
+            "diagnose" => Ok(self.mcp_diagnose(a).into()),
             "activity_log" => Ok(super::audit::read(a).into()),
             "queue_write" | "write_queue" => self.mcp_queue_call(tool, a),
             "upload_asset" | "asset_info" => self.mcp_asset_call(tool, a),

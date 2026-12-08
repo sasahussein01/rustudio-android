@@ -499,7 +499,9 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
     }
     // A few tools read state the panel keeps current, so they answer here
     // instead of waiting for a frame the background does not have.
-    if background {
+    // tunnel_status has no editor-side implementation, so it answers here in
+    // the foreground too.
+    if background || tool == "tunnel_status" {
         if let Some(r) = background_tool(shared, tool, &args, key, background) {
             super::audit::record("background", None, client, tool, Some(&args), Some(!r.is_error), Some(&r.summary()), Some("answered while the app was in the background"));
             return r;
@@ -548,7 +550,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset" | "queue_write" | "activity_log" | "save_to_roblox" | "publish_to_roblox") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset" | "queue_write" | "activity_log" | "save_to_roblox" | "publish_to_roblox" | "diagnose") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -569,6 +571,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
         }
     }
     match tool {
+        "diagnose" => return Some(super::diagnose::background(&bg, super::diagnose::account_check(cloud_api()))),
         "save_to_roblox" | "publish_to_roblox" => {
             let (r, note) = super::bgsave::run(&bg, cloud_api(), tool, args);
             if let (Some(n), Ok(mut s)) = (note, shared.lock()) {
@@ -633,6 +636,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 "calls": bg.calls,
                 "last_call_seconds_ago": secs(bg.last_call),
                 "refused_while_backgrounded": refused,
+                "heartbeat": super::heartbeat::status(),
                 "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors", "read_output", "get_tree", "get_source", "get_properties", "grep_scripts", "asset_info", "cloud_list_experiences", "cloud_list_places", "cloud_versions", "upload_asset (apply_to is queued)", "save_to_roblox", "publish_to_roblox (only when the copy is current)", "activity_log", "queue_write"],
                 "note": if foreground {
                     "rustudio is in the foreground: every tool runs."

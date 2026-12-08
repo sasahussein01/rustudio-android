@@ -229,6 +229,10 @@ pub struct McpSettings {
     /// The person's standing approval of every write the agent makes,
     /// including save, publish and upload. Off until they turn it on.
     pub auto_approve: bool,
+    /// The tunnel was on when the app last ran: open it again at launch.
+    pub tunnel_autostart: bool,
+    /// After the phone restarts, post a notification that opens rustudio.
+    pub notify_after_reboot: bool,
 }
 
 fn default_relay_url() -> String {
@@ -249,6 +253,8 @@ impl Default for McpSettings {
             keys: Vec::new(),
             send_token_to_relay: false,
             auto_approve: false,
+            tunnel_autostart: false,
+            notify_after_reboot: false,
         }
     }
 }

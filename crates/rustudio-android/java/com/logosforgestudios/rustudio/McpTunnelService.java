@@ -29,6 +29,9 @@ public class McpTunnelService extends Service {
     public static final String ACTION_STOP =
             "com.logosforgestudios.rustudio.action.MCP_TUNNEL_STOP";
 
+    public static final String ACTION_WATCHDOG =
+            "com.logosforgestudios.rustudio.action.MCP_TUNNEL_WATCHDOG";
+
     private static final String TAG = "RustudioMcpTunnel";
     private static final String CHANNEL_ID = "rustudio_mcp_tunnel";
     private static final String CHANNEL_NAME = "MCP tunnel";
@@ -52,9 +55,28 @@ public class McpTunnelService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            McpWatch.cancel(this);
             stopForegroundSafe();
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (intent != null && ACTION_WATCHDOG.equals(intent.getAction())) {
+            McpWatch.schedule(this);
+            long age = McpWatch.beatAgeSeconds(this);
+            boolean alive = age >= 0 && age < 120;
+            if (alive) {
+                McpWatch.clearAlert(this);
+            } else {
+                McpWatch.alert(this, "The agent link is down",
+                        "Android stopped rustudio. Tap to open it; the tunnel reopens by itself.");
+            }
+            if (!running && startForegroundSafe()) {
+                running = true;
+            }
+            // Renew the wake lock: its timeout would otherwise end it after 12 hours.
+            releaseWakeLock();
+            acquireWakeLock();
+            return START_STICKY;
         }
         if (!startForegroundSafe()) {
             stopSelf();
@@ -62,6 +84,7 @@ public class McpTunnelService extends Service {
         }
         acquireWakeLock();
         running = true;
+        McpWatch.schedule(this);
         // START_STICKY: if the system does kill the process, it restarts the
         // service, which brings the app's process back so the tunnel can be
         // reopened by the editor.

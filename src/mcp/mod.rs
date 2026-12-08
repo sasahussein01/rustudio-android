@@ -27,8 +27,10 @@ mod assets;
 mod checkpoints;
 mod cloud;
 mod audit;
+mod diagnose;
 mod bgsave;
 mod errors;
+mod heartbeat;
 mod queue;
 mod snapshot;
 pub mod eclipse;
@@ -320,8 +322,12 @@ impl Mcp {
     pub fn toggle_public_tunnel(&mut self) {
         if self.tunnel.is_some() {
             self.tunnel = None;
+            self.settings.tunnel_autostart = false;
+            self.save_settings();
             return;
         }
+        self.settings.tunnel_autostart = true;
+        self.save_settings();
         if let Some(port) = self.port() {
             if !self.settings.require_token {
                 self.settings.require_token = true;
@@ -578,9 +584,15 @@ impl crate::app::Editor {
         if !self.mcp.queue_loaded {
             self.mcp.queue_loaded = true;
             audit::init();
+            heartbeat::start();
+            heartbeat::boot_flag(self.mcp.settings.notify_after_reboot);
             self.load_queue();
         }
         self.mcp_queue_tick();
+        // The tunnel was on when the app last ran: open it again once.
+        if self.mcp.settings.tunnel_autostart && self.mcp.settings.enabled && self.mcp.tunnel.is_none() && self.mcp.port().is_some() && heartbeat::autostart_once() {
+            self.mcp.toggle_public_tunnel();
+        }
         let keep = crate::layout_store::enabled(&self.harness);
         self.mcp.init(keep);
         self.mcp.sync_server(ctx);
@@ -687,7 +699,7 @@ impl crate::app::Editor {
     }
 
     /// Whether a call may run: Err(why not), Ok(needs the person's OK).
-    fn mcp_gate(&self, job: &Job) -> Result<bool, String> {
+    pub(crate) fn mcp_gate(&self, job: &Job) -> Result<bool, String> {
         let def = tools::find(&job.tool).ok_or_else(|| format!("Unknown tool {}", job.tool))?;
         let s = &self.mcp.settings;
         let off = |g: Group| format!("The \"{}\" tool group is off in this rustudio window (top bar > MCP > Allowed tools).", g.label());
