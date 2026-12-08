@@ -134,7 +134,7 @@ impl Editor {
                     Some(p) => p.to_string(),
                     None => asset_property(&class).map(str::to_string).unwrap_or_else(|| "Texture".into()),
                 };
-                let v = self.game.doc.prop(r, &prop).cloned();
+                let v = self.game.doc.prop(r, &prop);
                 let text = match &v {
                     Some(rbx_dom_weak::types::Variant::String(s)) => s.clone(),
                     Some(other) => format!("{other:?}"),

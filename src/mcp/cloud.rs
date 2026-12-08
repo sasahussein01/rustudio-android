@@ -196,12 +196,18 @@ impl Editor {
         match self.cloud.last_saved {
             Some((version, kind)) if Some((version, kind)) != baseline => {
                 let o = self.game.doc.cloud.as_ref();
-                ToolResult::json(&json!({
+                let mut body = json!({
                     "ok": true, "action": if kind == VersionType::Published { "published" } else { "saved" },
                     "version": version,
                     "place_id": o.map(|o| o.place_id), "universe_id": o.map(|o| o.universe_id), "place_name": o.map(|o| o.name.clone()),
                     "warning": self.cloud.avatar_sync_warning.clone(),
-                }))
+                });
+                // A live Team Create place uploads the server's copy: an agent
+                // that edited scripts must know its drafts are not in it.
+                if self.live_team_create_ids().is_some() {
+                    body["note"] = json!("The open place is a live Team Create session, so Roblox received the server's copy. Uncommitted script drafts are not in it: call team_create_commit_drafts, then team_create_wait, then save again if you changed scripts.");
+                }
+                ToolResult::json(&body)
             }
             _ => ToolResult::error(format!("{word} to Roblox ended without a recorded result. read_output has the details (look for \"Roblox upload\" lines).")),
         }
