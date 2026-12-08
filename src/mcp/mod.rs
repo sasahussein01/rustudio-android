@@ -551,7 +551,7 @@ impl crate::app::Editor {
             // The caller gave up (a background call that already got its
             // answer): run nothing for it, so a write never lands minutes
             // after the agent was told it did not run.
-            if job.reply.is_closed() {
+            if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 continue;
             }
             let act = self.mcp.log_start(&job);
@@ -567,7 +567,7 @@ impl crate::app::Editor {
         // Calls the person didn't answer in time.
         while self.mcp.confirm.front().is_some_and(|(_, _, at)| at.elapsed() > CONFIRM_TIMEOUT) {
             let (job, act, _) = self.mcp.confirm.pop_front().unwrap();
-            if job.reply.is_closed() {
+            if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 self.mcp.log_end(act, &ToolResult::error("The caller is gone."));
                 continue;
             }
@@ -609,7 +609,7 @@ impl crate::app::Editor {
     pub fn mcp_answer(&mut self, act: u64, allow: bool) {
         let Some(i) = self.mcp.confirm.iter().position(|(_, a, _)| *a == act) else { return };
         let (job, act, _) = self.mcp.confirm.remove(i).unwrap();
-        if allow && !job.reply.is_closed() {
+        if allow && !job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
             self.mcp_run(job, act);
         } else {
             self.mcp_finish(job.reply, act, ToolResult::error("The person in rustudio declined this call."));

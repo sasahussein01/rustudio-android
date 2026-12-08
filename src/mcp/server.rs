@@ -64,6 +64,8 @@ impl ToolResult {
 pub struct Job {
     pub tool: String,
     pub args: J,
+    /// Set when the caller gave up (its wait ran out): the call must not run.
+    pub cancel: Arc<AtomicBool>,
     /// The client's name (initialize's clientInfo), for the activity log.
     pub client: String,
     /// "master" (the window's own token), or the id of the agent link used.
@@ -485,7 +487,8 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
         }
     }
     let (reply, rx) = channel();
-    if tx.send(Job { tool: tool.to_string(), args, client: client.to_string(), key: key.to_string(), reply }).is_err() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if tx.send(Job { tool: tool.to_string(), args, client: client.to_string(), key: key.to_string(), reply, cancel: cancel.clone() }).is_err() {
         return ToolResult::error("rustudio's MCP server stopped");
     }
     #[cfg(target_os = "android")]
@@ -500,8 +503,14 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
     let wait = if background { BG_CALL_TIMEOUT } else { CALL_TIMEOUT };
     match rx.recv_timeout(wait) {
         Ok(r) => r,
-        Err(_) if background => background_refusal(shared, tool),
-        Err(_) => ToolResult::error("rustudio didn't answer the call (the window closed, or its frame loop is stuck)"),
+        Err(_) if background => {
+            cancel.store(true, Ordering::Relaxed);
+            background_refusal(shared, tool)
+        }
+        Err(_) => {
+            cancel.store(true, Ordering::Relaxed);
+            ToolResult::error("rustudio didn't answer the call (the window closed, or its frame loop is stuck)")
+        }
     }
 }
 
