@@ -638,7 +638,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 return Some(ToolResult::error("apply_to needs rustudio's editor window, and the app is in the background, so nothing was uploaded and nothing was set on an instance. Call upload_asset without apply_to now - the file uploads to the account and you get the asset id - and set it on the instance once rustudio is back in front. Or wait and do it in one call."));
             }
             if bg.ask_writes {
-                return Some(ToolResult::error("This rustudio window asks the person to allow every write, and nobody can answer that while the app is in the background. Nothing was uploaded. Wait until rustudio is in front, or ask the person to change the confirmation setting in the MCP panel."));
+                return Some(ToolResult::error("This rustudio window asks the person before writes, and nobody can answer that while the app is in the background. Nothing was uploaded. Wait until rustudio is in front, or ask the person to change the confirmation setting in the MCP panel."));
             }
             Some(match super::assets::upload_request(args) {
                 Err(e) => ToolResult::error(e),

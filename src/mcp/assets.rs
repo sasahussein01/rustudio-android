@@ -191,7 +191,7 @@ impl Editor {
 
     pub(crate) fn mcp_assets_timeout(&self, op: &super::Op) -> ToolResult {
         match op {
-            super::Op::Upload { .. } => ToolResult::error("The upload did not finish in 3 minutes. Roblox may still be processing it: check the account's Creator Dashboard before uploading again."),
+            super::Op::Upload { .. } => ToolResult::error("The upload did not finish in time. If Roblox did accept the file, the asset is set on the instance the moment rustudio runs another frame, so check with asset_info or get_properties before uploading it again; the Creator Dashboard shows the asset if it landed."),
             _ => ToolResult::error("timed out"),
         }
     }
