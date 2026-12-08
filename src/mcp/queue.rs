@@ -214,6 +214,21 @@ impl Editor {
     pub(crate) fn mcp_queue_tick(&mut self) {
         self.adopt_inbox();
         self.adopt_saved();
+        // Entries that waited too long expire here too, not only when a new
+        // one is queued: a write asked for hours ago is not applied on a place
+        // that has probably moved on.
+        let now = super::settings::unix_now();
+        let mut expired = false;
+        for q in self.mcp.queue.iter_mut() {
+            if q.state == "waiting" && now.saturating_sub(q.at) > QUEUE_TTL {
+                q.state = "rejected".into();
+                q.error = Some(format!("Not applied: it waited more than {} minutes and expired.", QUEUE_TTL / 60));
+                expired = true;
+            }
+        }
+        if expired {
+            self.save_queue();
+        }
         let waiting = self.mcp.queue.iter().any(|q| q.state == "waiting");
         if !waiting {
             // The block stays on show: the panel says what became of it.
