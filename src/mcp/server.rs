@@ -480,7 +480,7 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
     // A few tools read state the panel keeps current, so they answer here
     // instead of waiting for a frame the background does not have.
     if background {
-        if let Some(r) = background_tool(shared, tool, &args, key) {
+        if let Some(r) = background_tool(shared, tool, &args, key, background) {
             return r;
         }
     }
@@ -507,9 +507,12 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
 
 /// The tools that answer without the editor's frame: they read the state the
 /// panel keeps up to date, so they still work with the app in the background.
-fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str) -> Option<ToolResult> {
+fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str, background: bool) -> Option<ToolResult> {
     let s = shared.lock().ok()?;
     let bg = &s.bg;
+    // Not the snapshot: the panel stops running frames in the background, so
+    // the flag from the last frame would keep saying "foreground".
+    let foreground = !background;
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
@@ -552,12 +555,12 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str)
                 "relay_error": &bg.relay_error,
                 "last_self_check_seconds_ago": secs(bg.last_check_at),
                 "last_self_check_ok": bg.last_check_ok,
-                "app_in_foreground": bg.foreground,
+                "app_in_foreground": foreground,
                 "calls": bg.calls,
                 "last_call_seconds_ago": secs(bg.last_call),
                 "refused_while_backgrounded": refused,
                 "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors"],
-                "note": if bg.foreground {
+                "note": if foreground {
                     "rustudio is in the foreground: every tool runs."
                 } else {
                     "rustudio is in the background. This answer came from the link's own state; a tool that needs the editor's window waits for the app to come back, and the ones refused meanwhile are listed above."
@@ -574,9 +577,9 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str)
             Some(ToolResult::json(&json!({
                 "errors": list,
                 "next": bg.errors_next,
-                "background": !bg.foreground,
+                "background": background,
                 "snapshot_seconds_ago": secs(bg.errors_at),
-                "note": if bg.foreground {
+                "note": if foreground {
                     "Live from the Output panel."
                 } else {
                     "The app is in the background: this is the last snapshot the editor took of the Output panel, so `since` is ignored here and nothing newer appears until the app comes back."

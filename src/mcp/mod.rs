@@ -548,6 +548,12 @@ impl crate::app::Editor {
         }
         let jobs: Vec<Job> = self.mcp.server.as_ref().map(|s| s.jobs.try_iter().collect()).unwrap_or_default();
         for job in jobs {
+            // The caller gave up (a background call that already got its
+            // answer): run nothing for it, so a write never lands minutes
+            // after the agent was told it did not run.
+            if job.reply.is_closed() {
+                continue;
+            }
             let act = self.mcp.log_start(&job);
             match self.mcp_gate(&job) {
                 Err(e) => self.mcp_finish(job.reply, act, ToolResult::error(e)),
@@ -561,6 +567,10 @@ impl crate::app::Editor {
         // Calls the person didn't answer in time.
         while self.mcp.confirm.front().is_some_and(|(_, _, at)| at.elapsed() > CONFIRM_TIMEOUT) {
             let (job, act, _) = self.mcp.confirm.pop_front().unwrap();
+            if job.reply.is_closed() {
+                self.mcp.log_end(act, &ToolResult::error("The caller is gone."));
+                continue;
+            }
             self.mcp_finish(job.reply, act, ToolResult::error("Nobody allowed this call in rustudio within 2 minutes (the MCP panel asks the person to allow writes)."));
         }
         let pending = std::mem::take(&mut self.mcp.pending);
@@ -599,7 +609,7 @@ impl crate::app::Editor {
     pub fn mcp_answer(&mut self, act: u64, allow: bool) {
         let Some(i) = self.mcp.confirm.iter().position(|(_, a, _)| *a == act) else { return };
         let (job, act, _) = self.mcp.confirm.remove(i).unwrap();
-        if allow {
+        if allow && !job.reply.is_closed() {
             self.mcp_run(job, act);
         } else {
             self.mcp_finish(job.reply, act, ToolResult::error("The person in rustudio declined this call."));
