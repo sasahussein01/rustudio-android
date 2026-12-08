@@ -26,6 +26,10 @@ pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-0
 const MAX_BODY: usize = 64 << 20;
 /// How long a connection's thread waits for the editor to answer a call.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// How long a call waits for a frame while the app is in the background:
+/// long enough for a woken frame, short enough to answer the client before
+/// its own timeout.
+const BG_CALL_TIMEOUT: Duration = Duration::from_secs(8);
 /// A client not heard from for this long no longer counts as connected.
 pub const CLIENT_IDLE: Duration = Duration::from_secs(10 * 60);
 
@@ -99,6 +103,39 @@ pub struct Shared {
     pub clients: HashMap<String, ClientInfo>,
     pub ctx: Option<egui::Context>,
     pub info: J,
+    /// What the link can say about itself without the editor's frame.
+    pub bg: BgStatus,
+}
+
+/// The agent link's own state, kept current by the panel every frame so
+/// `tunnel_status` and `read_errors` can answer while the app is in the
+/// background and the editor's window is gone.
+#[derive(Default)]
+pub struct BgStatus {
+    /// When this process started serving: the uptime base.
+    pub started: Option<Instant>,
+    pub link: Option<String>,
+    pub permanent_link: Option<String>,
+    pub tunnel_running: bool,
+    pub tunnel_error: Option<String>,
+    pub relay_registered: bool,
+    pub relay_error: Option<String>,
+    pub last_check_at: Option<Instant>,
+    pub last_check_ok: bool,
+    pub foreground: bool,
+    pub calls: u64,
+    pub last_call: Option<Instant>,
+    /// The tool groups open in the window, so a background answer respects
+    /// the same switches a foreground call does.
+    pub groups: Vec<&'static str>,
+    /// Calls refused because the editor's window was gone: (tool, when).
+    pub refused: Vec<(String, Instant)>,
+    /// The Output panel's errors, and errors plus warnings, as last seen by
+    /// the editor.
+    pub errors: Vec<J>,
+    pub errors_with_warnings: Vec<J>,
+    pub errors_next: u64,
+    pub errors_at: Option<Instant>,
 }
 
 impl Shared {
@@ -431,17 +468,133 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
 
 fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: J, client: &str, key: &str) -> ToolResult {
     #[cfg(target_os = "android")]
-    if crate::android::lifecycle::is_backgrounded() {
-        return ToolResult::error("Refused: the rustudio app is in the background on the phone, and Android pauses its UI loop there, so no tool can run. Ask the person to bring rustudio to the foreground (keep the screen on), then retry this same call.");
+    let background = crate::android::lifecycle::is_backgrounded();
+    #[cfg(not(target_os = "android"))]
+    let background = false;
+    if let Ok(mut s) = shared.lock() {
+        s.bg.calls += 1;
+        s.bg.last_call = Some(Instant::now());
+    }
+    // A few tools read state the panel keeps current, so they answer here
+    // instead of waiting for a frame the background does not have.
+    if background {
+        if let Some(r) = background_tool(shared, tool, &args, key) {
+            return r;
+        }
     }
     let (reply, rx) = channel();
     if tx.send(Job { tool: tool.to_string(), args, client: client.to_string(), key: key.to_string(), reply }).is_err() {
         return ToolResult::error("rustudio's MCP server stopped");
     }
+    #[cfg(target_os = "android")]
+    if background {
+        // The loop is blocked in the activity's looper while it is paused:
+        // wake it, so it runs the frame that carries this call.
+        crate::android::wake_loop();
+    }
     if let Some(ctx) = shared.lock().unwrap().ctx.clone() {
         ctx.request_repaint();
     }
-    rx.recv_timeout(CALL_TIMEOUT).unwrap_or_else(|_| ToolResult::error("rustudio didn't answer the call (the window closed, or its frame loop is stuck)"))
+    let wait = if background { BG_CALL_TIMEOUT } else { CALL_TIMEOUT };
+    match rx.recv_timeout(wait) {
+        Ok(r) => r,
+        Err(_) if background => background_refusal(shared, tool),
+        Err(_) => ToolResult::error("rustudio didn't answer the call (the window closed, or its frame loop is stuck)"),
+    }
+}
+
+/// The tools that answer without the editor's frame: they read the state the
+/// panel keeps up to date, so they still work with the app in the background.
+fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str) -> Option<ToolResult> {
+    let s = shared.lock().ok()?;
+    let bg = &s.bg;
+    let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
+    // The same group gate a foreground call gets: the window's switches, and
+    // the link's own permissions.
+    if matches!(tool, "tunnel_status" | "read_errors") {
+        if let Some(def) = super::tools::find(tool) {
+            let g = def.group;
+            let open = bg.groups.contains(&g.key());
+            let allowed = open
+                && (key == "master"
+                    || s.keys
+                        .iter()
+                        .find(|k| k.id == key)
+                        .is_some_and(|k| k.active(super::settings::unix_now()) && k.groups.allows(g)));
+            if !allowed {
+                return Some(ToolResult::error(if open {
+                    format!("This agent link is not allowed the \"{}\" tool group (it was made with narrower permissions). Ask the person for a link with that permission, or to change it in the MCP panel.", g.label())
+                } else {
+                    format!("The \"{}\" tool group is off in this rustudio window (top bar > MCP > Allowed tools).", g.label())
+                }));
+            }
+        }
+    }
+    match tool {
+        "tunnel_status" => {
+            let refused: Vec<J> = bg
+                .refused
+                .iter()
+                .rev()
+                .take(20)
+                .map(|(t, at)| json!({ "tool": t, "seconds_ago": at.elapsed().as_secs() }))
+                .collect();
+            Some(ToolResult::json(&json!({
+                "uptime_seconds": secs(bg.started),
+                "link": &bg.link,
+                "permanent_link": &bg.permanent_link,
+                "tunnel_running": bg.tunnel_running,
+                "tunnel_error": &bg.tunnel_error,
+                "relay_registered": bg.relay_registered,
+                "relay_error": &bg.relay_error,
+                "last_self_check_seconds_ago": secs(bg.last_check_at),
+                "last_self_check_ok": bg.last_check_ok,
+                "app_in_foreground": bg.foreground,
+                "calls": bg.calls,
+                "last_call_seconds_ago": secs(bg.last_call),
+                "refused_while_backgrounded": refused,
+                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors"],
+                "note": if bg.foreground {
+                    "rustudio is in the foreground: every tool runs."
+                } else {
+                    "rustudio is in the background. This answer came from the link's own state; a tool that needs the editor's window waits for the app to come back, and the ones refused meanwhile are listed above."
+                },
+            })))
+        }
+        "read_errors" => {
+            let warn = args.get("include_warnings").and_then(|v| v.as_bool()).unwrap_or(false);
+            let limit = args.get("limit").and_then(|v| v.as_u64()).map_or(50, |l| l.clamp(1, 500)) as usize;
+            let src = if warn { &bg.errors_with_warnings } else { &bg.errors };
+            let mut list: Vec<J> = src.clone();
+            let cut = list.len().saturating_sub(limit);
+            list.drain(..cut);
+            Some(ToolResult::json(&json!({
+                "errors": list,
+                "next": bg.errors_next,
+                "background": !bg.foreground,
+                "snapshot_seconds_ago": secs(bg.errors_at),
+                "note": if bg.foreground {
+                    "Live from the Output panel."
+                } else {
+                    "The app is in the background: this is the last snapshot the editor took of the Output panel, so `since` is ignored here and nothing newer appears until the app comes back."
+                },
+            })))
+        }
+        _ => None,
+    }
+}
+
+/// Why a call could not run with the app in the background: names the tool,
+/// what the background is missing, and what does work there.
+fn background_refusal(shared: &Arc<Mutex<Shared>>, tool: &str) -> ToolResult {
+    if let Ok(mut s) = shared.lock() {
+        s.bg.refused.push((tool.to_string(), Instant::now()));
+        let cut = s.bg.refused.len().saturating_sub(50);
+        s.bg.refused.drain(..cut);
+    }
+    ToolResult::error(format!(
+        "Nothing ran: `{tool}` needs rustudio's editor window, and Android tears that window down when another app comes forward, so the call never reached the place. No change was made. Still working while rustudio is in the background: tunnel_status and read_errors. Bring rustudio back to the front and call again; tunnel_status lists what was refused in the meantime."
+    ))
 }
 
 pub struct Reply {

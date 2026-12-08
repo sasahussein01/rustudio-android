@@ -62,6 +62,19 @@ pub use winit::platform::android::activity::AndroidApp;
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
+/// Wakes the activity's looper. The editor's loop blocks waiting for events
+/// while the activity is paused, and a repaint request alone does not reach
+/// it; waking the looper makes it run a frame, which is the only place MCP
+/// calls are executed.
+static WAKER: OnceLock<winit::platform::android::activity::AndroidAppWaker> = OnceLock::new();
+
+/// Asks the editor's loop for a frame even with the activity paused.
+pub fn wake_loop() {
+    if let Some(waker) = WAKER.get() {
+        waker.wake();
+    }
+}
+
 /// The running activity's handle, once [`run`] has it. None in the desktop
 /// test binaries that link this crate (never on a device).
 pub fn app() -> Option<&'static AndroidApp> {
@@ -158,6 +171,7 @@ pub fn run(app: AndroidApp) {
         log::error!("android_main ran again in this process: this activity is finished, the editor keeps running");
         return;
     }
+    let _ = WAKER.set(app.create_waker());
     init_dirs(&app);
     export_env();
     // Install crash hooks immediately after dirs/env so early JNI/GPU/startup crashes are captured,

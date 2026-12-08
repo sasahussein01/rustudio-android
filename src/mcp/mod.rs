@@ -479,7 +479,47 @@ impl From<ToolResult> for Step {
 
 impl crate::app::Editor {
     /// The MCP server's frame: settings, listening, calls, pending work.
+    /// Keeps the link's own state current for the tools that answer without
+    /// a frame (server.rs `background_tool`), so they still work with the app
+    /// in the background and the editor's window gone.
+    pub fn sync_background_status(&self) {
+        let ts = self.mcp.tunnel_state();
+        let next = self.mcp.output.next;
+        let changed = self.mcp.shared.lock().map(|s| s.bg.errors_next != next).unwrap_or(false);
+        let errors = if changed { errors::entries(self.mcp.output.lines.iter(), false) } else { Vec::new() };
+        let with_warnings = if changed { errors::entries(self.mcp.output.lines.iter(), true) } else { Vec::new() };
+        let Ok(mut s) = self.mcp.shared.lock() else { return };
+        let bg = &mut s.bg;
+        if bg.started.is_none() {
+            bg.started = Some(Instant::now());
+        }
+        bg.link = ts.public_url.clone().or_else(|| ts.permanent_url.clone());
+        bg.permanent_link = ts.permanent_url.clone();
+        bg.tunnel_running = ts.running;
+        bg.tunnel_error = ts.error.clone();
+        bg.relay_registered = ts.relay_registered;
+        bg.relay_error = ts.relay_error.clone();
+        bg.last_check_at = ts.last_check_at;
+        bg.last_check_ok = ts.last_check_ok;
+        bg.groups = Group::ALL.iter().filter(|g| self.mcp.settings.groups.allows(**g)).map(|g| g.key()).collect();
+        #[cfg(target_os = "android")]
+        {
+            bg.foreground = !crate::android::lifecycle::is_backgrounded();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            bg.foreground = true;
+        }
+        if changed {
+            bg.errors = errors;
+            bg.errors_with_warnings = with_warnings;
+            bg.errors_next = next;
+            bg.errors_at = Some(Instant::now());
+        }
+    }
+
     pub fn mcp_tick(&mut self, ctx: &egui::Context) {
+        self.sync_background_status();
         let keep = crate::layout_store::enabled(&self.harness);
         self.mcp.init(keep);
         self.mcp.sync_server(ctx);

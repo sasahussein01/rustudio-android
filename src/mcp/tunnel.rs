@@ -29,6 +29,10 @@ pub struct TunnelState {
     pub permanent_url: Option<String>,
     pub relay_registered: bool,
     pub relay_error: Option<String>,
+    /// The last self-check through the public URL: when it ran, and whether
+    /// the URL answered. This is the keep-alive that notices a dead tunnel.
+    pub last_check_at: Option<Instant>,
+    pub last_check_ok: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -359,7 +363,12 @@ fn run_session(
             continue;
         }
         last_check = Instant::now();
-        if public_url_healthy(&mcp_url) {
+        let healthy = public_url_healthy(&mcp_url);
+        if let Ok(mut g) = state.lock() {
+            g.last_check_at = Some(Instant::now());
+            g.last_check_ok = healthy;
+        }
+        if healthy {
             misses = 0;
             if let Ok(mut g) = state.lock() {
                 if g.error.is_some() {

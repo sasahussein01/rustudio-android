@@ -519,7 +519,7 @@ impl Editor {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "The tunnel is kept alive in the background by a notification service and a wake lock, so an agent can still reach this window with the screen off. If Android stops it anyway, allow rustudio to ignore battery optimisation:",
+                        "The tunnel is kept alive in the background by a notification service and a wake lock, so an agent can still reach this window with the screen off. While another app is in front, tunnel_status and read_errors still answer; every other tool waits until rustudio is back in front. If Android stops the service anyway, allow rustudio to ignore battery optimisation:",
                     )
                     .small(),
                 );

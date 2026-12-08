@@ -60,6 +60,9 @@ pub fn loop_owned() -> bool {
 /// Asks the editor's loop for a frame (a file was queued for it while it
 /// may be paused in the background).
 pub fn wake() {
+    // The looper first: a repaint request does nothing while the loop is
+    // blocked in it, which is where a paused activity leaves it.
+    super::wake_loop();
     if let Some(ctx) = CTX.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         ctx.request_repaint();
     }
