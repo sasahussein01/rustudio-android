@@ -33,6 +33,13 @@ android:
       - name: android.permission.REORDER_TASKS
       # In-app APK updater (PackageInstaller session + unknown-sources prompt).
       - name: android.permission.REQUEST_INSTALL_PACKAGES
+      # The MCP tunnel foreground service (McpTunnelService.java) shows a
+      # persistent notification; Android 13+ needs the runtime grant for it.
+      - name: android.permission.POST_NOTIFICATIONS
+      # The MCP panel's "keep it running" button asks Android to stop
+      # optimising this app's battery use, which is what lets the tunnel
+      # service survive with the screen off.
+      - name: android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
       # The in-app file picker (src/android/storage.rs) listing shared
       # storage (Download, Documents, …) for places and models. NativeActivity
       # gets no onActivityResult, so the system document picker (Storage

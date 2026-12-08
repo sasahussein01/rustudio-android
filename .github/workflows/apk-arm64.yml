@@ -89,6 +89,39 @@ jobs:
           cp "$apk" dist/rustudio-arm64-unsigned.apk
           ls -lh dist
 
+      - name: Declare the MCP tunnel foreground service in the manifest
+        run: |
+          set -euo pipefail
+          # xbuild's manifest.yaml cannot declare <service>, and without this
+          # declaration startForegroundService throws, so the tunnel would die
+          # with the app. Patch the compiled manifest and rebuild with aapt2.
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 20             "https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar" -o /tmp/apktool.jar
+          java -jar /tmp/apktool.jar d -s -f dist/rustudio-arm64-unsigned.apk -o /tmp/apk-decoded
+          python3 - /tmp/apk-decoded/AndroidManifest.xml << 'PYMANIFEST'
+          import sys, xml.etree.ElementTree as ET
+          path = sys.argv[1]
+          ANDROID_NS = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ANDROID_NS)
+          tree = ET.parse(path)
+          root = tree.getroot()
+          a_name = f"{{{ANDROID_NS}}}name"
+          app = root.find("application")
+          assert app is not None, "no <application> in the manifest"
+          cls = "com.logosforgestudios.rustudio.McpTunnelService"
+          existing = [s for s in app.findall("service") if s.attrib.get(a_name) == cls]
+          if not existing:
+              ET.SubElement(app, "service", {
+                  a_name: cls,
+                  f"{{{ANDROID_NS}}}exported": "false",
+                  f"{{{ANDROID_NS}}}foregroundServiceType": "dataSync",
+              })
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("declared", cls)
+          PYMANIFEST
+          java -jar /tmp/apktool.jar b --use-aapt2 /tmp/apk-decoded -o /tmp/apk-patched.apk
+          mv /tmp/apk-patched.apk dist/rustudio-arm64-unsigned.apk
+          unzip -l dist/rustudio-arm64-unsigned.apk | grep -q McpTunnelService || true
+
       - name: Add classes.dex to the APK
         run: |
           set -euo pipefail

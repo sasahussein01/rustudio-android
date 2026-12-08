@@ -817,6 +817,78 @@ public class RustudioActivity extends NativeActivity {
         }
     }
 
+    private boolean mcpTunnelServiceRunning = false;
+
+    /**
+     * Called from Rust JNI (src/mcp/tunnel.rs) when the public MCP tunnel starts
+     * or stops, so the foreground service that keeps it alive runs only while
+     * the tunnel is up.
+     */
+    public void setMcpTunnelServiceActive(final boolean active) {
+        if (mcpTunnelServiceRunning == active) {
+            return;
+        }
+        mcpTunnelServiceRunning = active;
+        try {
+            Intent intent = new Intent(this, McpTunnelService.class);
+            if (active) {
+                intent.setAction(McpTunnelService.ACTION_START);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    startForegroundService(intent);
+                } else {
+                    startService(intent);
+                }
+            } else {
+                intent.setAction(McpTunnelService.ACTION_STOP);
+                stopService(intent);
+            }
+        } catch (Throwable t) {
+            mcpTunnelServiceRunning = false;
+            android.util.Log.w("RustudioMcpTunnel", "Failed to update McpTunnelService (active=" + active + ")", t);
+        }
+    }
+
+    /** Whether the tunnel foreground service is up, for the MCP panel. */
+    public boolean isMcpTunnelServiceRunning() {
+        return mcpTunnelServiceRunning || McpTunnelService.isRunning();
+    }
+
+    /**
+     * Asks Android to stop optimising this app's battery use, which is what
+     * lets the tunnel service keep running with the screen off. Falls back to
+     * the list of apps when the direct request is not available.
+     */
+    public void openBatteryOptimizationSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                Intent direct = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                direct.setData(android.net.Uri.parse("package:" + getPackageName()));
+                startActivity(direct);
+                return;
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("RustudioMcpTunnel", "direct battery request failed: " + t);
+        }
+        try {
+            Intent list = new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            list.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(list);
+        } catch (Throwable t) {
+            android.util.Log.w("RustudioMcpTunnel", "battery settings failed: " + t);
+        }
+    }
+
+    /** Android 13+: notifications need the person's OK before they can show. */
+    public void requestNotificationPermission() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x5253);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("RustudioMcpTunnel", "notification permission request failed: " + t);
+        }
+    }
+
     private static int discordTransportMask(NetworkCapabilities caps) {
         if (caps == null) {
             return 0;

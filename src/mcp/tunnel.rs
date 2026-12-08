@@ -95,6 +95,7 @@ impl PublicTunnel {
             .spawn(move || run_tunnel(local_port, stop_bg, rereg_bg, state_bg, relay_bg))
             .ok();
 
+        android_tunnel_service(true);
         Self {
             stop,
             unregistered,
@@ -153,6 +154,7 @@ impl PublicTunnel {
     }
 
     pub fn stop(&self) {
+        android_tunnel_service(false);
         self.stop.store(true, Ordering::Relaxed);
         let was_registered = if let Ok(mut g) = self.state.lock() {
             let prev = g.relay_registered;
@@ -177,6 +179,32 @@ impl Drop for PublicTunnel {
     }
 }
 
+/// Keeps the tunnel alive in the background: an Android foreground service
+/// with a notification, a stop action and a partial wake lock
+/// (McpTunnelService.java), started and stopped with the tunnel.
+#[cfg(target_os = "android")]
+fn android_tunnel_service(active: bool) {
+    use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
+    let res = crate::android::jni::with_activity(|env, activity| {
+        env.call_method(
+            activity,
+            jni_str!("setMcpTunnelServiceActive"),
+            jni_sig!("(Z)V"),
+            &[JValue::Bool(active)],
+        )?;
+        Ok(())
+    });
+    if let Err(e) = res {
+        log::warn!("mcp tunnel: could not update the foreground service (active={active}): {e}");
+    } else {
+        log::info!("mcp tunnel: foreground service active={active}");
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_tunnel_service(_active: bool) {}
+
 fn run_tunnel(
     local_port: u16,
     stop: Arc<AtomicBool>,
@@ -187,10 +215,21 @@ fn run_tunnel(
     // Registration retries with a growing wait; a tunnel that stops answering
     // is rebuilt (a new public URL, and the relay hears about it).
     let mut backoff = Duration::from_secs(2);
+    let desired = relay.lock().ok().and_then(|c| stable_subdomain(&c.connect_code));
     while !stop.load(Ordering::Relaxed) {
-        match register_tunnel() {
+        match register_tunnel(desired.as_deref()) {
             Ok(reg) => {
                 backoff = Duration::from_secs(2);
+                if let Some(want) = desired.as_deref() {
+                    if !reg.2.contains(&format!("//{want}.")) {
+                        if let Ok(mut g) = state.lock() {
+                            g.error = Some(format!(
+                                "The tunnel could not get its usual address ({want}), so it is {} now. The permanent relay link still works; a direct link to the old address does not.",
+                                reg.2
+                            ));
+                        }
+                    }
+                }
                 run_session(reg, local_port, &stop, &reregister_now, &state, &relay);
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -425,17 +464,36 @@ fn spawn_unregister(cfg: RelayConfig) {
         .ok();
 }
 
-fn register_tunnel() -> Result<(String, u16, String, usize), String> {
+/// The address this window asks localtunnel for on every reconnect, so the
+/// link an agent was given keeps working: derived from the connect code, which
+/// is stable for this install.
+fn stable_subdomain(connect_code: &str) -> Option<String> {
+    let mut s: String = connect_code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    if s.len() < 4 {
+        return None;
+    }
+    s.truncate(14);
+    Some(format!("rustudio-{s}"))
+}
+
+fn register_tunnel(desired: Option<&str>) -> Result<(String, u16, String, usize), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))
         .build()
         .into();
     let mut last_err = String::new();
-    for (host, endpoint) in [
-        ("localtunnel.me", "https://localtunnel.me/?new"),
-        ("loca.lt", "https://loca.lt/?new"),
-    ] {
-        match agent.get(endpoint).call() {
+    let mut endpoints: Vec<(&str, String)> = Vec::new();
+    if let Some(sub) = desired {
+        // Ask for the same name first: a reconnect that keeps the address is
+        // the difference between an agent that stays connected and one that
+        // is pointing at a dead URL.
+        endpoints.push(("localtunnel.me", format!("https://localtunnel.me/?subdomain={sub}")));
+        endpoints.push(("loca.lt", format!("https://loca.lt/?subdomain={sub}")));
+    }
+    endpoints.push(("localtunnel.me", "https://localtunnel.me/?new".to_string()));
+    endpoints.push(("loca.lt", "https://loca.lt/?new".to_string()));
+    for (host, endpoint) in endpoints {
+        match agent.get(&endpoint).call() {
             Ok(mut resp) => {
                 let body: serde_json::Value = resp
                     .body_mut()
