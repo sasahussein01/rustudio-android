@@ -1412,6 +1412,38 @@ impl Document {
     }
 
     /// A fresh place like the starter "Baseplate" template.
+    /// A copy of what an agent reads: the instances and their properties,
+    /// with the undo history, the journal and the selection left behind. The
+    /// tunnel serves background reads from it while the editor's frame is
+    /// stopped, so nothing has to be copied on the way out.
+    pub fn snapshot(&self) -> Document {
+        Document {
+            dom: self.dom.clone(),
+            limbo: limbo_dom(),
+            kind: self.kind.clone(),
+            path: self.path.clone(),
+            title: self.title.clone(),
+            cloud: self.cloud.clone(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            selection: Vec::new(),
+            id: self.id,
+            tree_revision: self.tree_revision,
+            style_revision: self.style_revision,
+            journal: Journal {
+                base: 0,
+                marks: Vec::new(),
+                query: None,
+                styles: None,
+                read: [None; JOURNAL_READERS],
+                graph_pos: std::sync::atomic::AtomicU64::new(0),
+            },
+            history: Default::default(),
+        }
+    }
+
     pub fn new_place() -> Self {
         let bp = mech::BASEPLATE_SIZE;
         let workspace = InstanceBuilder::new("Workspace")
