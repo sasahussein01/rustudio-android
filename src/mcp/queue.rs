@@ -213,6 +213,7 @@ impl Editor {
     /// checkpoint so the whole block is one rollback away.
     pub(crate) fn mcp_queue_tick(&mut self) {
         self.adopt_inbox();
+        self.adopt_saved();
         let waiting = self.mcp.queue.iter().any(|q| q.state == "waiting");
         if !waiting {
             // The block stays on show: the panel says what became of it.
@@ -284,6 +285,30 @@ impl Editor {
                 entry.state = "rejected".into();
                 entry.error = Some(format!("Not applied: {tool} has to wait for a result, which a queued entry cannot do. Run it in the foreground."));
                 self.save_queue();
+            }
+        }
+    }
+
+    /// Learns what a background save did: the new version, so the next save
+    /// does not report a conflict with the person's own earlier upload.
+    fn adopt_saved(&mut self) {
+        let notes = {
+            let Ok(mut s) = self.mcp.shared.lock() else { return };
+            if s.saved.is_empty() {
+                return;
+            }
+            std::mem::take(&mut s.saved)
+        };
+        for n in notes {
+            self.cloud.last_saved = Some((n.version, n.vt));
+            if self.game.doc.id != n.document {
+                continue;
+            }
+            if let Some(o) = self.game.doc.cloud.as_mut().filter(|o| (o.universe_id, o.place_id) == (n.universe, n.place)) {
+                o.version = n.version;
+            }
+            if self.game.doc.revision == n.revision {
+                self.game.doc.mark_saved_at(n.revision);
             }
         }
     }

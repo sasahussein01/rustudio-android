@@ -27,6 +27,7 @@ mod assets;
 mod checkpoints;
 mod cloud;
 mod audit;
+mod bgsave;
 mod errors;
 mod queue;
 mod snapshot;
@@ -510,6 +511,7 @@ impl crate::app::Editor {
             }
         };
         let fresh = if due { Some(std::sync::Arc::new(snapshot::Snap::build(&self.game.doc))) } else { None };
+        let live_tc = self.live_team_create_ids().is_some();
         let ts = self.mcp.tunnel_state();
         let next = self.mcp.output.next;
         let changed = self.mcp.shared.lock().map(|s| s.bg.errors_next != next).unwrap_or(false);
@@ -530,6 +532,7 @@ impl crate::app::Editor {
         bg.last_check_ok = ts.last_check_ok;
         bg.groups = Group::ALL.iter().filter(|g| self.mcp.settings.groups.allows(**g)).map(|g| g.key()).collect();
         bg.live_revision = rev;
+        bg.live_tc = live_tc;
         if let Some(sn) = fresh {
             bg.snap = Some(sn);
         }

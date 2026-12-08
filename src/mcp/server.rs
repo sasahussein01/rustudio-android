@@ -109,6 +109,8 @@ pub struct Shared {
     pub bg: BgStatus,
     /// Writes queued while no frame was running: the editor adopts them.
     pub inbox: Vec<super::queue::Queued>,
+    /// Saves and publishes done on the tunnel thread, for the editor to absorb.
+    pub saved: Vec<super::bgsave::SavedNote>,
 }
 
 /// The agent link's own state, kept current by the panel every frame so
@@ -149,6 +151,8 @@ pub struct BgStatus {
     /// editor last saw: the stamp in every snapshot answer comes from these.
     pub snap: Option<Arc<super::snapshot::Snap>>,
     pub live_revision: u64,
+    /// The open place is a live Team Create session.
+    pub live_tc: bool,
     /// The Output panel's lines as last seen by the editor: (seq, at, kind,
     /// text). read_output answers from these in the background.
     pub out: Vec<(u64, String, &'static str, String)>,
@@ -544,7 +548,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset" | "queue_write" | "activity_log") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "get_properties" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset" | "queue_write" | "activity_log" | "save_to_roblox" | "publish_to_roblox") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -565,6 +569,13 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
         }
     }
     match tool {
+        "save_to_roblox" | "publish_to_roblox" => {
+            let (r, note) = super::bgsave::run(&bg, cloud_api(), tool, args);
+            if let (Some(n), Ok(mut s)) = (note, shared.lock()) {
+                s.saved.push(n);
+            }
+            return Some(r);
+        }
         "activity_log" => return Some(super::audit::read(args)),
         // Queued here, not in the editor: the editor runs no frames in the
         // background, so there is nothing to dispatch to.
@@ -622,7 +633,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 "calls": bg.calls,
                 "last_call_seconds_ago": secs(bg.last_call),
                 "refused_while_backgrounded": refused,
-                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors", "read_output", "get_tree", "get_source", "get_properties", "grep_scripts", "asset_info", "cloud_list_experiences", "cloud_list_places", "cloud_versions", "upload_asset (without apply_to)"],
+                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors", "read_output", "get_tree", "get_source", "get_properties", "grep_scripts", "asset_info", "cloud_list_experiences", "cloud_list_places", "cloud_versions", "upload_asset (apply_to is queued)", "save_to_roblox", "publish_to_roblox (only when the copy is current)", "activity_log", "queue_write"],
                 "note": if foreground {
                     "rustudio is in the foreground: every tool runs."
                 } else {
@@ -681,9 +692,29 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
             })
         }
         "upload_asset" => {
-            if args.get("apply_to").and_then(|v| v.as_str()).is_some() {
-                return Some(ToolResult::error("apply_to needs rustudio's editor window, and the app is in the background, so nothing was uploaded and nothing was set on an instance. Call upload_asset without apply_to now - the file uploads to the account and you get the asset id - and set it on the instance once rustudio is back in front. Or wait and do it in one call."));
-            }
+            // apply_to: checked against the warm copy now, the upload happens now,
+            // and the property is set when the editor runs again (queued).
+            let apply: Option<(String, String)> = match args.get("apply_to").and_then(|v| v.as_str()) {
+                None => None,
+                Some(path) => {
+                    let Some(sn) = bg.snap.clone() else {
+                        return Some(ToolResult::error("apply_to: rustudio has no copy of the place yet, so the instance cannot be checked. Nothing was uploaded."));
+                    };
+                    let r = match super::tree::resolve(&sn.doc, path) {
+                        Ok(r) => r,
+                        Err(e) => return Some(ToolResult::error(format!("apply_to: {e}. Nothing was uploaded."))),
+                    };
+                    let class = sn.doc.class_of(r).map(|c| c.to_string()).unwrap_or_default();
+                    let prop = match args.get("property").and_then(|v| v.as_str()) {
+                        Some(p) => p.to_string(),
+                        None => match super::assets::asset_property(&class) {
+                            Some(p) => p.to_string(),
+                            None => return Some(ToolResult::error(format!("apply_to: {class} has no obvious asset property: pass property. Nothing was uploaded."))),
+                        },
+                    };
+                    Some((path.to_string(), prop))
+                }
+            };
             if bg.ask_writes {
                 return Some(ToolResult::error("This rustudio window asks the person before writes, and nobody can answer that while the app is in the background. Nothing was uploaded. Wait until rustudio is in front, or ask the person to change the confirmation setting in the MCP panel."));
             }
@@ -692,7 +723,19 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 Ok(req) => match cloud_api() {
                     Err(e) => ToolResult::error(e),
                     Ok(api) => match super::assets::upload_with(&api, &req) {
-                        Ok(v) => ToolResult::json(&v),
+                        Ok(mut v) => {
+                            if let Some((path, prop)) = apply {
+                                let url = v.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
+                                let mut props = serde_json::Map::new();
+                                props.insert(prop.clone(), json!(url));
+                                let qargs = json!({ "path": path, "properties": props });
+                                if let Ok(mut s) = shared.lock() {
+                                    s.inbox.push(super::queue::Queued { id: 0, tool: "set_properties".into(), args: qargs, at: super::settings::unix_now(), state: "waiting".into(), result: None, error: None });
+                                }
+                                v["apply_queued"] = json!({ "path": path, "property": prop, "value": url, "note": "Uploaded now. Setting it on the instance is queued and happens the moment rustudio is back in front (write_queue shows it)." });
+                            }
+                            ToolResult::json(&v)
+                        }
                         Err(e) => ToolResult::error(e),
                     },
                 },

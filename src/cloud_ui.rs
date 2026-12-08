@@ -1922,7 +1922,7 @@ fn salvage_binary_place_chunks(bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
     }
 }
 
-fn doc_avatar_type(doc: &Document) -> Option<u32> {
+pub(crate) fn doc_avatar_type(doc: &Document) -> Option<u32> {
     let root = doc.dom.root_ref();
     doc.find_child(root, "StarterPlayer")
         .and_then(|sp| rustudio_render::scene::enum_u32(doc.prop(sp, "GameSettingsAvatar")))
