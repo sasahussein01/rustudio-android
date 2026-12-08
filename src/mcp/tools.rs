@@ -90,10 +90,10 @@ pub static TOOLS: &[ToolDef] = &[
         r#"{"path": PATH, "properties": {"type": "object"}, "attributes": {"type": "object"}, "tags": {"type": "array", "items": {"type": "string"}, "description": "Replaces the instance's tags"}}"#, ["path"]),
     tool!("set_source", Edit, true, true,
         "Replaces a script's Source (one undo step). On a live Team Create place this makes a private draft; commit it with team_create_commit_drafts.",
-        r#"{"path": PATH, "source": {"type": "string"}}"#, ["path", "source"]),
+        r#"{"path": PATH, "source": {"type": "string"}, "dry_run": {"type": "boolean", "description": "Report the change (lines before/after, first changed line) and write nothing"}}"#, ["path", "source"]),
     tool!("create_instance", Edit, true, true,
         "Creates an instance under `parent` with optional name and properties (project-file JSON values). Returns its path and id.",
-        r#"{"parent": PATH, "class": {"type": "string"}, "name": {"type": "string"}, "properties": {"type": "object"}}"#, ["parent", "class"]),
+        r#"{"parent": PATH, "class": {"type": "string"}, "name": {"type": "string"}, "properties": {"type": "object"}, "dry_run": {"type": "boolean", "description": "Check the class and properties and create nothing"}}"#, ["parent", "class"]),
     tool!("clone_instance", Edit, true, true,
         "Copies an instance (with its descendants) under `parent` (default: its own parent). Returns the copy's path and id.",
         r#"{"path": PATH, "parent": PATH}"#, ["path"]),
@@ -174,6 +174,7 @@ pub fn all_tools() -> impl Iterator<Item = &'static ToolDef> {
         .chain(super::tools_extra::EXTRA_TOOLS.iter())
         .chain(super::eclipse::TOOLS.iter())
         .chain(super::errors::TOOLS.iter())
+        .chain(super::checkpoints::TOOLS.iter())
         .chain(super::cloud::TOOLS.iter())
         .chain(super::cloud::SAVE_TOOLS.iter())
 }

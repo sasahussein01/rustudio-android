@@ -280,6 +280,10 @@ pub fn run(app: AndroidApp) {
     // at error level under the rustudio tag, and the process leaves with
     // status 101 (Rust's for a panic), so the exit-info tells a crash
     // from a close.
+    // Breadcrumbs for a startup crash: logcat shows the last line reached
+    // (`adb logcat -s rustudio RustStdoutStderr`), which says whether it died
+    // in the GPU/driver setup, in the editor's first frame, or later.
+    log::info!("startup: opening the window (wgpu + egui); a crash after this line is in GPU setup or the first frame");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eframe::run_native(
             "rustudio",
@@ -287,6 +291,7 @@ pub fn run(app: AndroidApp) {
             Box::new(move |cc| {
                 lifecycle::note_context(&cc.egui_ctx);
                 let mut app = crate::app::RustudioApp::new(cc, open, crate::app::Harness::interactive(), false);
+                log::info!("startup: editor built, first frame next");
                 touch::setup(&mut app, &cc.egui_ctx);
                 Ok(Box::new(app))
             }),

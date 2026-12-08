@@ -378,6 +378,12 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
                     return respond(out, "400 Bad Request", &[("Content-Type", "application/json".into())], body.to_string().as_bytes());
                 }
             };
+            // A JSON-RPC batch: an array of messages, answered with an array.
+            let batch = msg.is_array();
+            let msgs: Vec<J> = match msg {
+                J::Array(v) => v,
+                other => vec![other],
+            };
             let client = session
                 .as_ref()
                 .and_then(|id| {
@@ -390,7 +396,17 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
             let info = shared.lock().unwrap().info.clone();
             let who = if principal_label.is_empty() { client.clone() } else { format!("{principal_label}/{client}") };
             let mut call = |tool: &str, args: J| call_editor(tx, shared, tool, args, &who, &principal);
-            let reply = handle_message(&msg, &info, &mut call);
+            let mut responses: Vec<J> = Vec::new();
+            let mut new_session: Option<String> = None;
+            for m in &msgs {
+                let reply = handle_message(m, &info, &mut call);
+                if let Some(name) = reply.initialized {
+                    new_session = Some(name);
+                }
+                if let Some(r) = reply.response {
+                    responses.push(r);
+                }
+            }
             let mut headers = vec![
                 ("Content-Type", "application/json".to_string()),
                 ("Access-Control-Expose-Headers", "Mcp-Session-Id".to_string()),
@@ -398,15 +414,16 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
             if let Some(o) = origin {
                 headers.push(("Access-Control-Allow-Origin", o));
             }
-            if let Some(name) = reply.initialized {
+            if let Some(name) = new_session {
                 let id = super::settings::new_token();
                 shared.lock().unwrap().clients.insert(id.clone(), ClientInfo { name, last_seen: Instant::now() });
                 headers.push(("Mcp-Session-Id", id));
             }
-            match reply.response {
-                Some(r) => respond(out, "200 OK", &headers, r.to_string().as_bytes()),
-                None => respond(out, "202 Accepted", &[], b""),
+            if responses.is_empty() {
+                return respond(out, "202 Accepted", &[], b"");
             }
+            let body = if batch { J::Array(responses).to_string() } else { responses.swap_remove(0).to_string() };
+            respond(out, "200 OK", &headers, body.as_bytes())
         }
         _ => respond(out, "405 Method Not Allowed", &[("Allow", "POST, DELETE".into())], b""),
     }
@@ -462,7 +479,7 @@ pub fn handle_message(msg: &J, info: &J, call: &mut dyn FnMut(&str, J) -> ToolRe
                 .unwrap_or_else(|| "client".into());
             let mut r = ok(json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false }, "prompts": { "listChanged": false } },
                 "serverInfo": { "name": "rustudio", "title": "RuStudio", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": instructions(info),
             }));
@@ -480,11 +497,138 @@ pub fn handle_message(msg: &J, info: &J, call: &mut dyn FnMut(&str, J) -> ToolRe
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let r = call(name, args);
-            ok(json!({ "content": r.content, "isError": r.is_error }))
+            // Machine-readable alongside the text: an agent can branch on
+            // code without parsing prose, and knows whether to retry.
+            let mut structured = json!({ "ok": !r.is_error, "tool": name });
+            if r.is_error {
+                let msg = r.summary();
+                let (code, retryable, hint) = error_code(&msg);
+                structured["error"] = json!({ "code": code, "message": msg, "retryable": retryable, "hint": hint });
+            }
+            ok(json!({ "content": r.content, "isError": r.is_error, "structuredContent": structured }))
         }
-        "resources/list" => ok(json!({ "resources": [] })),
-        "prompts/list" => ok(json!({ "prompts": [] })),
+        "resources/list" => ok(json!({ "resources": resources() })),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
+            let Some((tool, args)) = resource_call(uri) else {
+                return err(-32602, format!("Unknown resource: {uri}"));
+            };
+            let r = call(tool, args);
+            if r.is_error {
+                return err(-32603, r.summary());
+            }
+            ok(json!({ "contents": [{ "uri": uri, "mimeType": "application/json", "text": r.summary() }] }))
+        }
+        "prompts/list" => ok(json!({ "prompts": prompts() })),
+        "prompts/get" => {
+            let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
+                return err(-32602, "prompts/get needs a name".into());
+            };
+            match prompt_text(name, params.get("arguments")) {
+                Some((desc, text)) => ok(json!({
+                    "description": desc,
+                    "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+                })),
+                None => err(-32602, format!("Unknown prompt: {name}")),
+            }
+        }
         _ => err(-32601, format!("Method not found: {method}")),
+    }
+}
+
+/// The read-only handles an agent can list and fetch without a tool call.
+fn resources() -> Vec<J> {
+    vec![
+        json!({ "uri": "rustudio://session", "name": "Session", "mimeType": "application/json",
+                "description": "This window: the open place, mode (edit / play / run), unsaved changes, the other windows, tool groups on." }),
+        json!({ "uri": "rustudio://place/tree", "name": "Place tree", "mimeType": "application/json",
+                "description": "The instance tree three levels down from game: path, class, id, child count." }),
+        json!({ "uri": "rustudio://place/scripts", "name": "Scripts", "mimeType": "application/json",
+                "description": "Every script in the place with its path and class." }),
+        json!({ "uri": "rustudio://output", "name": "Output", "mimeType": "application/json",
+                "description": "The last 200 Output lines with their sequence numbers." }),
+        json!({ "uri": "rustudio://output/errors", "name": "Errors", "mimeType": "application/json",
+                "description": "Script errors with script path, line and stack." }),
+    ]
+}
+
+/// A resource read is a read-only tool call, so there is one implementation.
+fn resource_call(uri: &str) -> Option<(&'static str, J)> {
+    Some(match uri {
+        "rustudio://session" => ("session_info", json!({})),
+        "rustudio://place/tree" => ("get_tree", json!({ "path": "game", "depth": 3 })),
+        "rustudio://place/scripts" => ("get_tree", json!({ "path": "game", "class": "LuaSourceContainer" })),
+        "rustudio://output" => ("read_output", json!({ "limit": 200 })),
+        "rustudio://output/errors" => ("read_errors", json!({})),
+        _ => return None,
+    })
+}
+
+/// Starting points an agent can ask the server for.
+fn prompts() -> Vec<J> {
+    vec![
+        json!({ "name": "build_game", "title": "Build a game",
+                "description": "How to build something in this place end to end without guessing: inspect, checkpoint, build, playtest, read the errors, fix, then save.",
+                "arguments": [{ "name": "goal", "description": "What to build, in the person's words", "required": true }] }),
+        json!({ "name": "fix_errors", "title": "Fix the current errors",
+                "description": "Read every script error with its script, line and stack, fix the cause, and prove it with a playtest.",
+                "arguments": [] }),
+        json!({ "name": "save_place", "title": "Save or publish to Roblox",
+                "description": "Save the open place to the person's Roblox account, or publish it, and report the version or the real error.",
+                "arguments": [{ "name": "universe_id", "description": "Which experience, when there are several", "required": false }] }),
+    ]
+}
+
+fn prompt_text(name: &str, args: Option<&J>) -> Option<(&'static str, String)> {
+    let arg = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some(match name {
+        "build_game" => {
+            let goal = arg("goal");
+            let goal = if goal.is_empty() { "the person's request".to_string() } else { goal };
+            ("Build a game end to end", format!(
+                "You are driving an open RuStudio window through its MCP tools. Build: {goal}.\n\n\
+                 Work in this order and do not guess paths:\n\
+                 1. session_info: which place is open and what mode it is in.\n\
+                 2. checkpoint with a label: so every step you are about to take can be undone in one call.\n\
+                 3. get_tree to see what is already there; get_properties and get_source to read what matters.\n\
+                 4. Build with create_instance, set_properties and set_source. Scripts get real Luau; never leave a stub.\n\
+                 5. playtest: it runs the place, stops it, and returns every script error with script, line and stack.\n\
+                 6. Fix what it reports with get_source plus set_source, then playtest again. Repeat until error_count is 0.\n\
+                 7. Only then save or publish (save_to_roblox / publish_to_roblox, account group on, the person confirms once).\n\n\
+                 If a tool is refused because a group is off, say which group in words the person can act on. \
+                 Do not call a write tool in a loop hoping it works."
+            ))
+        }
+        "fix_errors" => ("Fix the current errors", "Call read_errors. Each error comes with the script path, the line, the message and the stack frames. For each one: get_source around that line, work out the cause, fix it with set_source, then playtest. Repeat until read_errors returns no errors, then report what was wrong in one line each. If the fix needs to know the place structure, get_tree first.".to_string()),
+        "save_place" => {
+            let u = arg("universe_id");
+            let which = if u.is_empty() { String::new() } else { format!(" universe_id={u}") };
+            ("Save or publish the place", format!("Save the open place to the person's Roblox account with save_to_roblox{which}. It waits for Roblox and returns the place id, universe id and the new version, or the real error (signed out, a version conflict). Use publish_to_roblox when the intent is to publish. The account tool group has to be on, and the first write asks the person in the app. Report the version you got, or the exact error, and never claim a save that did not return a version."))
+        }
+        _ => return None,
+    })
+}
+
+/// What kind of failure an error text is, for a client that branches on it.
+fn error_code(msg: &str) -> (&'static str, bool, &'static str) {
+    let m = msg.to_lowercase();
+    let has = |s: &str| m.contains(s);
+    if has("tool group is off") || has("not allowed the") {
+        ("group_off", false, "The person turns tool groups on in the app: top bar > MCP > Allowed tools. Ask for that group, or do it a different way.")
+    } else if has("background") {
+        ("app_backgrounded", true, "Ask the person to bring rustudio to the foreground, then retry the same call.")
+    } else if has("play is starting or running") || has("play isn't running") {
+        ("busy", true, "Call stop first, or target the running game with run_luau target \"server\" / \"client\".")
+    } else if has("not signed in") {
+        ("signed_out", false, "The person signs in once in the app: top bar > Account.")
+    } else if has("unknown tool") {
+        ("unknown_tool", false, "tools/list has the exact names.")
+    } else if has("timed out") || has("didn't come back") || has("didn't start in") || has("didn't stop in") {
+        ("timeout", true, "The operation may still be running: check with session_info or read_output before retrying.")
+    } else if has("waiting for the person") || has("needs the person") {
+        ("needs_confirmation", true, "The person has to tap allow in the app; the call is waiting for them.")
+    } else {
+        ("failed", true, "Read the message: it names what was wrong and what to change.")
     }
 }
 

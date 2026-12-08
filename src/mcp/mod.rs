@@ -23,6 +23,7 @@
 //! polled each frame until done.
 
 pub mod bridge;
+mod checkpoints;
 mod cloud;
 mod errors;
 pub mod eclipse;
@@ -196,6 +197,9 @@ pub struct Mcp {
     /// server the frame the document changes, so this is when the last one
     /// was sent.
     pub(crate) doc_rev: (u64, u64, Instant),
+    /// Marks in the undo history that rollback returns to.
+    pub(crate) checkpoints: Vec<checkpoints::Checkpoint>,
+    pub(crate) next_checkpoint: u64,
 }
 
 impl Default for Mcp {
@@ -224,6 +228,8 @@ impl Default for Mcp {
             session_json: String::new(),
             session_t: None,
             doc_rev: (0, 0, Instant::now()),
+            checkpoints: Vec::new(),
+            next_checkpoint: 1,
         }
     }
 }

@@ -117,6 +117,7 @@ impl Editor {
             // Eclipse Animator tools: the plugin's handlers, run as Luau in the edit DataModel.
             t if t.starts_with("eclipse_") => super::eclipse::luau_args(t, a).and_then(|args| self.mcp_run_luau(&args)),
             "read_errors" | "wait_for_output" | "playtest" => self.mcp_errors_call(tool, a),
+            "checkpoint" | "list_checkpoints" | "rollback" => self.mcp_checkpoints_call(tool, a),
             "save_to_roblox" | "publish_to_roblox" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "cloud_create_place" => self.mcp_cloud_call(tool, a),
             _ => self.mcp_call_extra(tool, a),
         };
@@ -502,6 +503,19 @@ impl Editor {
             return Err(format!("{} is a {class}, not a script", tree::path(&self.game.doc, r)));
         }
         let lines = src.lines().count();
+        if a.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let old = match self.game.doc.prop(r, "Source") {
+                Some(Variant::String(o)) => o.clone(),
+                _ => String::new(),
+            };
+            let same = old.lines().zip(src.lines()).take_while(|(x, y)| x == y).count();
+            return Ok(ToolResult::json(&json!({
+                "dry_run": true, "path": tree::path(&self.game.doc, r), "class": class.to_string(),
+                "lines_before": old.lines().count(), "lines_after": lines,
+                "first_changed_line": same + 1, "chars_before": old.len(), "chars_after": src.len(),
+                "note": "Nothing was written. Call again without dry_run to apply.",
+            })));
+        }
         self.game.doc.set_props("Edit script (MCP)", vec![(r, ustr("Source"), Variant::String(src.clone()))], None);
         self.mcp_sync_buffer(r, src);
         let live = if self.live_team_create_ids().is_some() { " (a live draft: team_create_commit_drafts sends it)" } else { "" };
@@ -517,6 +531,14 @@ impl Editor {
         let empty = serde_json::Map::new();
         let (props, rename) = Self::mcp_resolve_props(class, a.get("properties").and_then(|p| p.as_object()).unwrap_or(&empty))?;
         let name = s(a, "name").map(String::from).or(rename).unwrap_or_else(|| class.to_string());
+        if a.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let props: Vec<String> = props.iter().map(|(k, _)| k.clone()).collect();
+            return Ok(ToolResult::json(&json!({
+                "dry_run": true, "class": class, "name": name,
+                "parent": tree::path(&self.game.doc, parent), "properties": props,
+                "note": "Nothing was created. Call again without dry_run to create it.",
+            })));
+        }
         let mut b = InstanceBuilder::new(class).with_name(name);
         for (k, v) in props {
             b.add_property(ustr(&k), v);
