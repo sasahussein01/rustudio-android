@@ -89,6 +89,31 @@ jobs:
           cp "$apk" dist/rustudio-arm64-unsigned.apk
           ls -lh dist
 
+      - name: Add classes.dex to the APK
+        run: |
+          set -euo pipefail
+          python3 - <<'PYDEX'
+          import pathlib, zipfile
+          src = pathlib.Path("dist/rustudio-arm64-unsigned.apk")
+          dex = pathlib.Path("crates/rustudio-android/classes.dex")
+          assert dex.is_file(), "classes.dex was not compiled"
+          stored = (".so", ".arsc", ".dex")
+          out = pathlib.Path("dist/rustudio-arm64-dex.apk")
+          with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w") as zout:
+              for info in zin.infolist():
+                  if info.filename == "classes.dex":
+                      continue
+                  zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                  zi.compress_type = zipfile.ZIP_STORED if info.filename.endswith(stored) else zipfile.ZIP_DEFLATED
+                  zi.external_attr = info.external_attr
+                  zout.writestr(zi, zin.read(info.filename))
+              zi = zipfile.ZipInfo("classes.dex", date_time=(2026, 1, 1, 0, 0, 0))
+              zi.compress_type = zipfile.ZIP_STORED
+              zout.writestr(zi, dex.read_bytes())
+          print("classes.dex added, APK now", out.stat().st_size, "bytes")
+          PYDEX
+          mv dist/rustudio-arm64-dex.apk dist/rustudio-arm64-unsigned.apk
+
       - name: Align and sign with the project release keystore
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -114,6 +139,8 @@ jobs:
           rm -f /tmp/ks.jks dist/rustudio-arm64-aligned.apk
           ls -lh "$OUT"
           echo "APK_SIZE=$(stat -c%s "$OUT")" >> "$GITHUB_ENV"
+          unzip -l "$OUT" | grep -q "classes.dex" || { echo "::error::classes.dex is missing from the signed APK"; exit 1; }
+          unzip -l "$OUT" | grep -q "lib/arm64-v8a/librustudio_android.so" || { echo "::error::the native library is missing"; exit 1; }
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
