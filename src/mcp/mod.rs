@@ -27,6 +27,7 @@ mod assets;
 mod checkpoints;
 mod cloud;
 mod errors;
+mod queue;
 mod snapshot;
 pub mod eclipse;
 mod exec;
@@ -180,6 +181,11 @@ pub struct Mcp {
     pub(crate) pending: Vec<Pending>,
     /// Calls waiting for the person: (job, activity id, asked at).
     pub(crate) confirm: VecDeque<(Job, u64, Instant)>,
+    /// Writes an agent queued while the app was in the background.
+    pub(crate) queue: Vec<queue::Queued>,
+    pub(crate) next_queue_id: u64,
+    pub(crate) drain: Option<queue::Drain>,
+    pub(crate) queue_loaded: bool,
     pub panel_open: bool,
     pub tunnel: Option<tunnel::PublicTunnel>,
     pub tab: ui::Tab,
@@ -217,6 +223,10 @@ impl Default for Mcp {
             activity: VecDeque::new(),
             pending: Vec::new(),
             confirm: VecDeque::new(),
+            queue: Vec::new(),
+            next_queue_id: 1,
+            drain: None,
+            queue_loaded: false,
             panel_open: false,
             tunnel: None,
             tab: ui::Tab::Settings,
@@ -558,6 +568,11 @@ impl crate::app::Editor {
 
     pub fn mcp_tick(&mut self, ctx: &egui::Context) {
         self.sync_background_status(ctx.input(|i| i.events.is_empty()));
+        if !self.mcp.queue_loaded {
+            self.mcp.queue_loaded = true;
+            self.load_queue();
+        }
+        self.mcp_queue_tick();
         let keep = crate::layout_store::enabled(&self.harness);
         self.mcp.init(keep);
         self.mcp.sync_server(ctx);

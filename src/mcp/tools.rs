@@ -179,6 +179,7 @@ pub fn all_tools() -> impl Iterator<Item = &'static ToolDef> {
         .chain(super::errors::TOOLS.iter())
         .chain(super::checkpoints::TOOLS.iter())
         .chain(super::assets::TOOLS.iter())
+        .chain(super::queue::TOOLS.iter())
         .chain(super::cloud::TOOLS.iter())
         .chain(super::cloud::SAVE_TOOLS.iter())
 }
