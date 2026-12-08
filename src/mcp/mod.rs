@@ -510,6 +510,8 @@ impl crate::app::Editor {
             .filter(|k| k.active(settings::unix_now()))
             .map(|k| (k.id.clone(), Group::ALL.iter().filter(|g| k.groups.allows(**g)).map(|g| g.key()).collect()))
             .collect();
+        // Any write at all needs the person here, unless nothing asks.
+        bg.ask_writes = !self.mcp.allow_all && !matches!(self.mcp.settings.confirm, Confirm::Never);
         #[cfg(target_os = "android")]
         {
             bg.foreground = !crate::android::lifecycle::is_backgrounded();

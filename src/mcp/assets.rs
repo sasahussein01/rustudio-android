@@ -79,32 +79,58 @@ fn asset_property(class: &str) -> Option<&'static str> {
     })
 }
 
+/// One upload's arguments, checked: everything an upload needs, so it can
+/// run where the editor's frame is not (the tunnel thread, in the
+/// background).
+pub(crate) struct UploadRequest {
+    pub asset_type: String,
+    pub name: String,
+    pub desc: String,
+    pub group: Option<u64>,
+    pub file_name: String,
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    pub size: u64,
+}
+
+pub(crate) fn upload_request(a: &J) -> R<UploadRequest> {
+    let file = PathBuf::from(a.get("file").and_then(|v| v.as_str()).ok_or("file: a path")?);
+    if !file.is_file() {
+        return Err(format!("{} is not a file", file.display()));
+    }
+    let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    if size > 60 * 1024 * 1024 {
+        return Err(format!("{} is {} MB; Roblox takes up to about 20 MB for images and audio, and larger uploads fail there too. Shrink it first.", file.display(), size / (1024 * 1024)));
+    }
+    let (mime, guessed) = mime_for(&file);
+    let asset_type = a.get("asset_type").and_then(|v| v.as_str()).unwrap_or(guessed).to_string();
+    if asset_type.is_empty() {
+        return Err(format!("asset_type is needed: {} has no type I recognise", file.display()));
+    }
+    let name = a
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "asset".into()));
+    let desc = a.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let group = a.get("group_id").and_then(|v| v.as_u64()).filter(|g| *g > 0);
+    let file_name = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "asset".into());
+    let bytes = std::fs::read(&file).map_err(|e| format!("{} could not be read: {e}", file.display()))?;
+    Ok(UploadRequest { asset_type, name, desc, group, file_name, mime, bytes, size })
+}
+
+/// Uploads one file and answers with the asset id, or the real refusal.
+pub(crate) fn upload_with(api: &rustudio_account::CloudApi, r: &UploadRequest) -> R<J> {
+    let id = api.upload_asset(&r.asset_type, &r.name, &r.desc, r.group, &r.file_name, r.mime, &r.bytes).map_err(|e| e.0)?;
+    Ok(json!({ "ok": true, "asset_id": id, "asset_type": r.asset_type, "name": r.name, "bytes": r.size,
+               "url": format!("rbxassetid://{id}") }))
+}
+
 impl Editor {
     pub(crate) fn mcp_asset_call(&mut self, tool: &str, a: &J) -> R<Step> {
         match tool {
             "upload_asset" => {
-                let file = PathBuf::from(a.get("file").and_then(|v| v.as_str()).ok_or("file: a path")?);
-                if !file.is_file() {
-                    return Err(format!("{} is not a file", file.display()));
-                }
-                let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-                if size > 60 * 1024 * 1024 {
-                    return Err(format!("{} is {} MB; Roblox takes up to about 20 MB for images and audio, and larger uploads fail there too. Shrink it first.", file.display(), size / (1024 * 1024)));
-                }
-                let (mime, guessed) = mime_for(&file);
-                let asset_type = a.get("asset_type").and_then(|v| v.as_str()).unwrap_or(guessed);
-                if asset_type.is_empty() {
-                    return Err(format!("asset_type is needed: {} has no type I recognise", file.display()));
-                }
-                let name = a
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "asset".into()));
-                let desc = a.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let group = a.get("group_id").and_then(|v| v.as_u64()).filter(|g| *g > 0);
-                let fname = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "asset".into());
-                let bytes = std::fs::read(&file).map_err(|e| format!("{} could not be read: {e}", file.display()))?;
+                let req = upload_request(a)?;
                 let apply = match a.get("apply_to").and_then(|v| v.as_str()) {
                     Some(p) => {
                         let r = self.mcp_resolve(p)?;
@@ -119,12 +145,7 @@ impl Editor {
                     }
                     None => None,
                 };
-                let at = asset_type.to_string();
-                let slot = self.mcp_cloud_job(move |api| {
-                    let id = api.upload_asset(&at, &name, &desc, group, &fname, mime, &bytes).map_err(|e| e.0)?;
-                    Ok(json!({ "ok": true, "asset_id": id, "asset_type": at, "name": name, "bytes": size,
-                               "url": format!("rbxassetid://{id}") }))
-                });
+                let slot = self.mcp_cloud_job(move |api| upload_with(&api, &req));
                 Ok(Step::Wait(super::Op::Upload { slot, apply }, std::time::Duration::from_secs(180)))
             }
             "asset_info" => {

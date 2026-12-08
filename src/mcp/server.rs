@@ -112,7 +112,7 @@ pub struct Shared {
 /// The agent link's own state, kept current by the panel every frame so
 /// `tunnel_status` and `read_errors` can answer while the app is in the
 /// background and the editor's window is gone.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct BgStatus {
     /// When this process started serving: the uptime base.
     pub started: Option<Instant>,
@@ -130,6 +130,9 @@ pub struct BgStatus {
     /// The tool groups open in the window, so a background answer respects
     /// the same switches a foreground call does.
     pub groups: Vec<&'static str>,
+    /// Whether this window asks the person before writes: then a write cannot
+    /// be answered in the background, where nobody can allow it.
+    pub ask_writes: bool,
     /// Each active agent link and the groups it was made with.
     pub key_groups: Vec<(String, Vec<&'static str>)>,
     /// Calls refused because the editor's window was gone: (tool, when).
@@ -517,15 +520,19 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
 /// The tools that answer without the editor's frame: they read the state the
 /// panel keeps up to date, so they still work with the app in the background.
 fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str, background: bool) -> Option<ToolResult> {
-    let s = shared.lock().ok()?;
-    let bg = &s.bg;
+    // A snapshot, so a network call below never holds the lock the editor's
+    // frame needs.
+    let bg = {
+        let s = shared.lock().ok()?;
+        s.bg.clone()
+    };
     // Not the snapshot: the panel stops running frames in the background, so
     // the flag from the last frame would keep saying "foreground".
     let foreground = !background;
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -568,7 +575,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 "calls": bg.calls,
                 "last_call_seconds_ago": secs(bg.last_call),
                 "refused_while_backgrounded": refused,
-                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors"],
+                "tools_that_work_while_backgrounded": ["tunnel_status", "read_errors", "cloud_list_experiences", "cloud_list_places", "cloud_versions", "upload_asset (without apply_to)"],
                 "note": if foreground {
                     "rustudio is in the foreground: every tool runs."
                 } else {
@@ -595,8 +602,68 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 },
             })))
         }
+        "cloud_list_experiences" => Some(match cloud_api() {
+            Err(e) => ToolResult::error(e),
+            Ok(api) => match api.my_experiences() {
+                Ok(list) => ToolResult::json(&json!({ "background": background, "experiences": list.iter().map(|e| json!({
+                    "universe_id": e.id, "name": e.name, "root_place_id": e.root_place_id,
+                    "creator": e.creator_name, "creator_id": e.creator_id, "updated": e.updated, "team_create": e.team_create })).collect::<Vec<_>>() })),
+                Err(e) => ToolResult::error(e.0),
+            },
+        }),
+        "cloud_list_places" => {
+            let u = args.get("universe_id").and_then(|v| v.as_u64()).filter(|v| *v > 0);
+            Some(match (cloud_api(), u) {
+                (Err(e), _) => ToolResult::error(e),
+                (_, None) => ToolResult::error("universe_id: a positive integer"),
+                (Ok(api), Some(u)) => match api.places(u) {
+                    Ok(p) => ToolResult::json(&json!({ "background": background, "universe_id": u, "places": p.iter().map(|p| json!({ "place_id": p.id, "name": p.name, "description": p.description })).collect::<Vec<_>>() })),
+                    Err(e) => ToolResult::error(e.0),
+                },
+            })
+        }
+        "cloud_versions" => {
+            let p = args.get("place_id").and_then(|v| v.as_u64()).filter(|v| *v > 0);
+            Some(match (cloud_api(), p) {
+                (Err(e), _) => ToolResult::error(e),
+                (_, None) => ToolResult::error("place_id: a positive integer"),
+                (Ok(api), Some(p)) => match api.versions(p) {
+                    Ok(v) => ToolResult::json(&json!({ "background": background, "place_id": p, "versions": v.iter().map(|v| json!({ "version": v.version, "created": v.created, "published": v.published, "kind": v.kind })).collect::<Vec<_>>() })),
+                    Err(e) => ToolResult::error(e.0),
+                },
+            })
+        }
+        "upload_asset" => {
+            if args.get("apply_to").and_then(|v| v.as_str()).is_some() {
+                return Some(ToolResult::error("apply_to needs rustudio's editor window, and the app is in the background, so nothing was uploaded and nothing was set on an instance. Call upload_asset without apply_to now - the file uploads to the account and you get the asset id - and set it on the instance once rustudio is back in front. Or wait and do it in one call."));
+            }
+            if bg.ask_writes {
+                return Some(ToolResult::error("This rustudio window asks the person to allow every write, and nobody can answer that while the app is in the background. Nothing was uploaded. Wait until rustudio is in front, or ask the person to change the confirmation setting in the MCP panel."));
+            }
+            Some(match super::assets::upload_request(args) {
+                Err(e) => ToolResult::error(e),
+                Ok(req) => match cloud_api() {
+                    Err(e) => ToolResult::error(e),
+                    Ok(api) => match super::assets::upload_with(&api, &req) {
+                        Ok(v) => ToolResult::json(&v),
+                        Err(e) => ToolResult::error(e),
+                    },
+                },
+            })
+        }
         _ => None,
     }
+}
+
+/// A Cloud API for the signed-in account, usable from a thread that is not
+/// the editor's: `downloader()` shares the cookie, so a rotation still
+/// reaches every copy.
+fn cloud_api() -> Result<rustudio_account::CloudApi, String> {
+    const SIGNED_OUT: &str = "Nobody is signed in to Roblox in rustudio, so nothing can reach the account. Nothing was changed: the person has to sign in in the app first.";
+    let shared = rustudio_core::assets::session_client().ok_or(SIGNED_OUT)?;
+    let guard = shared.lock().map_err(|_| "rustudio's account state is busy; try again".to_string())?;
+    let client = guard.as_ref().ok_or(SIGNED_OUT)?;
+    Ok(rustudio_account::CloudApi::new(client.session.downloader(), Default::default(), None))
 }
 
 /// Why a call could not run with the app in the background: names the tool,
@@ -608,7 +675,7 @@ fn background_refusal(shared: &Arc<Mutex<Shared>>, tool: &str) -> ToolResult {
         s.bg.refused.drain(..cut);
     }
     ToolResult::error(format!(
-        "Nothing ran: `{tool}` needs rustudio's editor window, and Android tears that window down when another app comes forward, so the call never reached the place. No change was made. Still working while rustudio is in the background: tunnel_status and read_errors. Bring rustudio back to the front and call again; tunnel_status lists what was refused in the meantime."
+        "Nothing ran: `{tool}` needs rustudio's editor window, and Android tears that window down when another app comes forward, so the call never reached the place. No change was made. Still working while rustudio is in the background: tunnel_status, read_errors, the Roblox account reads (cloud_list_experiences, cloud_list_places, cloud_versions) and upload_asset without apply_to. Bring rustudio back to the front and call again; tunnel_status lists what was refused in the meantime."
     ))
 }
 
