@@ -128,6 +128,8 @@ pub struct BgStatus {
     /// The tool groups open in the window, so a background answer respects
     /// the same switches a foreground call does.
     pub groups: Vec<&'static str>,
+    /// Each active agent link and the groups it was made with.
+    pub key_groups: Vec<(String, Vec<&'static str>)>,
     /// Calls refused because the editor's window was gone: (tool, when).
     pub refused: Vec<(String, Instant)>,
     /// The Output panel's errors, and errors plus warnings, as last seen by
@@ -517,10 +519,11 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str)
             let open = bg.groups.contains(&g.key());
             let allowed = open
                 && (key == "master"
-                    || s.keys
+                    || bg
+                        .key_groups
                         .iter()
-                        .find(|k| k.id == key)
-                        .is_some_and(|k| k.active(super::settings::unix_now()) && k.groups.allows(g)));
+                        .find(|(id, _)| id == key)
+                        .is_some_and(|(_, gs)| gs.contains(&g.key())));
             if !allowed {
                 return Some(ToolResult::error(if open {
                     format!("This agent link is not allowed the \"{}\" tool group (it was made with narrower permissions). Ask the person for a link with that permission, or to change it in the MCP panel.", g.label())

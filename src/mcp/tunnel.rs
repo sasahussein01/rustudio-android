@@ -87,6 +87,8 @@ impl PublicTunnel {
             permanent_url,
             relay_registered: false,
             relay_error: None,
+            last_check_at: None,
+            last_check_ok: false,
         }));
         let relay = Arc::new(Mutex::new(cfg));
 
@@ -213,9 +215,9 @@ fn android_tunnel_service(_active: bool) {}
 /// decides whether the tunnel service survives with the screen off.
 #[cfg(target_os = "android")]
 pub fn open_battery_settings() {
-    use jni::jni_str;
+    use jni::{jni_sig, jni_str};
     let res = crate::android::jni::with_activity(|env, activity| {
-        env.call_method(activity, jni_str!("openBatteryOptimizationSettings"), jni_str!("()V"), &[])?;
+        env.call_method(activity, jni_str!("openBatteryOptimizationSettings"), jni_sig!("()V"), &[])?;
         Ok(())
     });
     if let Err(e) = res {

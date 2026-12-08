@@ -502,6 +502,14 @@ impl crate::app::Editor {
         bg.last_check_at = ts.last_check_at;
         bg.last_check_ok = ts.last_check_ok;
         bg.groups = Group::ALL.iter().filter(|g| self.mcp.settings.groups.allows(**g)).map(|g| g.key()).collect();
+        bg.key_groups = self
+            .mcp
+            .settings
+            .keys
+            .iter()
+            .filter(|k| k.active(settings::unix_now()))
+            .map(|k| (k.id.clone(), Group::ALL.iter().filter(|g| k.groups.allows(**g)).map(|g| g.key()).collect()))
+            .collect();
         #[cfg(target_os = "android")]
         {
             bg.foreground = !crate::android::lifecycle::is_backgrounded();
