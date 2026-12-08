@@ -1317,6 +1317,30 @@ impl Editor {
                     }
                 }
             });
+            ui.add_space(10.0);
+            let mut auto = self.mcp.settings.auto_approve;
+            if ui.checkbox(&mut auto, RichText::new("Auto-approve everything the agent does").size(12.5).strong()).changed() {
+                self.mcp.settings.auto_approve = auto;
+                if auto {
+                    // The switch is the person's explicit grant, so the groups
+                    // it needs are turned on with it, and shown as on.
+                    let g = &mut self.mcp.settings.groups;
+                    g.read = true;
+                    g.edit = true;
+                    g.places = true;
+                    g.account = true;
+                }
+                changed = true;
+            }
+            ui.label(
+                RichText::new(if self.mcp.settings.auto_approve {
+                    "On: no write waits for you, including save, publish, upload and creating places. Turning it on also turned on Edit, Open and save, and Roblox account. Live Team Create writes keep their own switch. Every call is recorded in full in the Activity tab and in the log the agent can read back (activity_log). Publishing and uploading cannot be undone; document edits can."
+                } else {
+                    "Off. Writes follow the setting above. Turning this on lets the agent save, publish, upload and create places without asking."
+                })
+                .small()
+                .color(if self.mcp.settings.auto_approve { t.warning } else { t.text_muted }),
+            );
             if self.mcp.allow_all {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1357,6 +1381,15 @@ impl Editor {
             return;
         }
 
+        ui.label(
+            RichText::new(format!(
+                "{} events in the full log ({}). The agent can read it with activity_log. \"Clear Completed\" only clears this list, never the log.",
+                super::audit::count(),
+                super::audit::file().display()
+            ))
+            .small()
+            .color(t.text_dim),
+        );
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("{} recent call(s)", self.mcp.activity.len()))

@@ -26,6 +26,7 @@ pub mod bridge;
 mod assets;
 mod checkpoints;
 mod cloud;
+mod audit;
 mod errors;
 mod queue;
 mod snapshot;
@@ -437,6 +438,7 @@ impl Mcp {
             args.truncate(args.floor_char_boundary(300));
             args.push('…');
         }
+        audit::record("start", Some(id), &job.client, &job.tool, Some(&job.args), None, None, None);
         self.activity.push_front(Activity {
             id,
             at: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -453,6 +455,8 @@ impl Mcp {
     }
 
     pub(crate) fn log_end(&mut self, id: u64, r: &ToolResult) {
+        let tool = self.activity.iter().find(|a| a.id == id).map(|a| a.tool.clone()).unwrap_or_default();
+        audit::record("end", Some(id), "", &tool, None, Some(!r.is_error), Some(&r.summary()), None);
         if let Some(a) = self.activity.iter_mut().find(|a| a.id == id) {
             a.ok = Some(!r.is_error);
             let mut s = r.summary();
@@ -538,7 +542,7 @@ impl crate::app::Editor {
             .map(|k| (k.id.clone(), Group::ALL.iter().filter(|g| k.groups.allows(**g)).map(|g| g.key()).collect()))
             .collect();
         // Any write at all needs the person here, unless nothing asks.
-        bg.ask_writes = !self.mcp.allow_all && !matches!(self.mcp.settings.confirm, Confirm::Never);
+        bg.ask_writes = !self.mcp.allow_all && !self.mcp.settings.auto_approve && !matches!(self.mcp.settings.confirm, Confirm::Never);
         #[cfg(target_os = "android")]
         {
             bg.foreground = !crate::android::lifecycle::is_backgrounded();
@@ -570,6 +574,7 @@ impl crate::app::Editor {
         self.sync_background_status(ctx.input(|i| i.events.is_empty()));
         if !self.mcp.queue_loaded {
             self.mcp.queue_loaded = true;
+            audit::init();
             self.load_queue();
         }
         self.mcp_queue_tick();
@@ -704,6 +709,7 @@ impl crate::app::Editor {
         let dry = def.name == "apply_project" && job.args.get("dry_run").and_then(|d| d.as_bool()).unwrap_or(true);
         let writes = def.write && !dry;
         let ask = !self.mcp.allow_all
+            && !s.auto_approve
             && match s.confirm {
                 Confirm::Never => false,
                 Confirm::Live => writes && (live_write || def.group == Group::Live),

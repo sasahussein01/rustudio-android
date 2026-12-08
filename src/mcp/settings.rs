@@ -226,6 +226,9 @@ pub struct McpSettings {
     /// Send the master token to the relay so its permanent link works for
     /// clients that cannot send a token. Off: the relay never sees a token.
     pub send_token_to_relay: bool,
+    /// The person's standing approval of every write the agent makes,
+    /// including save, publish and upload. Off until they turn it on.
+    pub auto_approve: bool,
 }
 
 fn default_relay_url() -> String {
@@ -245,6 +248,7 @@ impl Default for McpSettings {
             confirm: Confirm::Live,
             keys: Vec::new(),
             send_token_to_relay: false,
+            auto_approve: false,
         }
     }
 }

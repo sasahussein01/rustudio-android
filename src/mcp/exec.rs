@@ -118,6 +118,7 @@ impl Editor {
             t if t.starts_with("eclipse_") => super::eclipse::luau_args(t, a).and_then(|args| self.mcp_run_luau(&args)),
             "read_errors" | "wait_for_output" | "playtest" => self.mcp_errors_call(tool, a),
             "checkpoint" | "list_checkpoints" | "rollback" => self.mcp_checkpoints_call(tool, a),
+            "activity_log" => Ok(super::audit::read(a).into()),
             "queue_write" | "write_queue" => self.mcp_queue_call(tool, a),
             "upload_asset" | "asset_info" => self.mcp_asset_call(tool, a),
             "save_to_roblox" | "publish_to_roblox" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "cloud_create_place" => self.mcp_cloud_call(tool, a),
