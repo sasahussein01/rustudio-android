@@ -106,6 +106,14 @@ Interested in contributing? **Please read [CONTRIBUTING.md](CONTRIBUTING.md) fir
 - [docs/ENGINE-GAPS.md](docs/ENGINE-GAPS.md): Missing Luau engine API tracker.
 - [docs/TEAMCREATE.md](docs/TEAMCREATE.md): Team Create protocol and networking.
 
+## Security
+
+The MCP agent's tools can edit your place, and with auto-approve on they can do it without a tap from you. Three rules keep that safe, and they are enforced in the code rather than by policy:
+
+- Every call the agent makes is written to `state/mcp_activity.jsonl` before it runs, and its outcome after. The agent can read that log. It cannot clear it, edit it or write to it, and neither can a script running in the editor. Only you can clear it.
+- A script in the editor cannot reach the app's own state, settings or cache, and cannot write to the filesystem at all. So the log stays a record of what the agent actually did, which is what makes auto-approve worth using.
+- Background work runs from the snapshot the agent took, and refuses to publish if the place has changed since. Nothing in the background path skips that check.
+
 ## Roblox Terms of Use & Compliance Policy
 
 We strictly respect Roblox's Terms of Use and **do not tolerate** rule-breaking, unauthorized live-server Roblox clients, game ripping (`saveinstance`), or anti-cheat/DRM circumvention. This repository is strictly for legitimate local editing, local Play testing, and authorized Roblox Cloud / Team Create workflows. We do not support or associate with forks or contributors that violate Roblox's Terms of Use.

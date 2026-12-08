@@ -643,12 +643,12 @@ pub fn resolve(id: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// True when `p` names a file inside the editor's own state or settings
+/// True when `p` names a file inside the editor's own state, settings or cache
 /// folders. Those hold the MCP activity log, the queue, the heartbeat and the
 /// saved settings; no asset id may reach them, from a script or otherwise.
 fn inside_private(p: &Path) -> bool {
     let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    [crate::paths::state(), crate::paths::config()]
+    [crate::paths::state(), crate::paths::config(), crate::paths::cache()]
         .iter()
         .any(|d| {
             let d = d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
