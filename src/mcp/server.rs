@@ -536,7 +536,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors" | "get_tree" | "get_source" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "get_tree" | "get_source" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -671,6 +671,23 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 Ok(text) => {
                     let behind = if bg.live_revision == sn.revision { String::new() } else { " (a change landed after it)".to_string() };
                     ToolResult::text(format!("-- snapshot: {}s old, revision {}{}\n{text}", sn.at.elapsed().as_secs(), sn.revision, behind))
+                }
+                Err(e) => ToolResult::error(e),
+            }),
+        },
+        "grep_scripts" => match bg.snap.clone() {
+            None => Some(ToolResult::error("rustudio has not taken a snapshot of the place yet, so scripts cannot be searched while the app is in the background. Bring it to the front for a moment and call again.")),
+            Some(sn) => Some(match sn.grep_scripts(args) {
+                Ok(text) => ToolResult::text(format!("-- snapshot: {}s old, revision {}\n{text}", sn.at.elapsed().as_secs(), sn.revision)),
+                Err(e) => ToolResult::error(e),
+            }),
+        },
+        "asset_info" => match bg.snap.clone() {
+            None => Some(ToolResult::error("rustudio has not taken a snapshot of the place yet, so a property cannot be read while the app is in the background. Bring it to the front for a moment and call again.")),
+            Some(sn) => Some(match sn.asset_info(args) {
+                Ok(mut v) => {
+                    v["snapshot"] = sn.stamp(bg.live_revision);
+                    ToolResult::json(&v)
                 }
                 Err(e) => ToolResult::error(e),
             }),

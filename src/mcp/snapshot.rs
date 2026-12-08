@@ -80,4 +80,58 @@ impl Snap {
         }
         Ok(out)
     }
+
+    /// grep_scripts, answered from the snapshot: the same text the
+    /// foreground tool returns.
+    pub fn grep_scripts(&self, a: &J) -> Result<String, String> {
+        let pattern = a.get("pattern").and_then(|v| v.as_str()).ok_or("pattern: a string")?;
+        let limit = a.get("limit").and_then(|v| v.as_f64()).map_or(200, |l| l.clamp(1.0, 2000.0) as usize);
+        let doc = &self.doc;
+        let mut hits = Vec::new();
+        let mut total = 0;
+        for inst in doc.dom.descendants() {
+            if !rustudio_core::doc::is_a(inst.class.as_str(), "LuaSourceContainer") {
+                continue;
+            }
+            let Some(rbx_dom_weak::types::Variant::String(src)) = inst.properties.get(&rbx_dom_weak::ustr("Source")) else { continue };
+            if !src.contains(pattern) {
+                continue;
+            }
+            let p = super::tree::path(doc, inst.referent());
+            for (n, l) in src.lines().enumerate() {
+                if l.contains(pattern) {
+                    total += 1;
+                    if hits.len() < limit {
+                        let mut t = l.trim().to_string();
+                        if t.len() > 200 {
+                            t.truncate(t.floor_char_boundary(200));
+                            t.push('…');
+                        }
+                        hits.push(format!("{p}:{}: {t}", n + 1));
+                    }
+                }
+            }
+        }
+        let more = if total > hits.len() { format!("\n… {} more matches (raise limit)", total - hits.len()) } else { String::new() };
+        Ok(if hits.is_empty() { format!("No script contains {pattern:?}") } else { hits.join("\n") + &more })
+    }
+
+    /// asset_info, answered from the snapshot.
+    pub fn asset_info(&self, a: &J) -> Result<J, String> {
+        let path = a.get("path").and_then(|v| v.as_str()).ok_or("path: an instance")?;
+        let r = super::tree::resolve(&self.doc, path)?;
+        let class = self.doc.class_of(r).ok_or("gone")?.to_string();
+        let prop = match a.get("property").and_then(|v| v.as_str()) {
+            Some(p) => p.to_string(),
+            None => super::assets::asset_property(&class).map(str::to_string).unwrap_or_else(|| "Texture".into()),
+        };
+        let v = self.doc.prop(r, &prop);
+        let text = match &v {
+            Some(rbx_dom_weak::types::Variant::String(s)) => s.clone(),
+            Some(other) => format!("{other:?}"),
+            None => String::new(),
+        };
+        let id = text.rsplit('/').next().filter(|s| s.chars().all(|c| c.is_ascii_digit())).map(|s| s.to_string());
+        Ok(json!({ "path": super::tree::path(&self.doc, r), "class": class, "property": prop, "value": text, "asset_id": id }))
+    }
 }

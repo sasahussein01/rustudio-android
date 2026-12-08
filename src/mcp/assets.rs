@@ -67,7 +67,7 @@ fn mime_for(path: &std::path::Path) -> (&'static str, &'static str) {
 }
 
 /// The property an instance takes an asset in, by class.
-fn asset_property(class: &str) -> Option<&'static str> {
+pub(crate) fn asset_property(class: &str) -> Option<&'static str> {
     Some(match class {
         "Decal" | "Texture" | "ParticleEmitter" | "Beam" | "Trail" => "Texture",
         "ImageLabel" | "ImageButton" => "Image",
