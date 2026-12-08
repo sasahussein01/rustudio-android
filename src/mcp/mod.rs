@@ -23,6 +23,7 @@
 //! polled each frame until done.
 
 pub mod bridge;
+mod assets;
 mod checkpoints;
 mod cloud;
 mod errors;
@@ -149,6 +150,8 @@ pub(crate) enum Op {
     Playtest { phase: errors::PlayPhase, seconds: f64, stop_on_error: bool, from: u64, began: Instant },
     /// A Roblox account read or create running on a worker thread.
     Cloud { slot: cloud::Slot },
+    /// An asset upload, and the instance to set it on when it lands.
+    Upload { slot: cloud::Slot, apply: Option<(rbx_dom_weak::types::Ref, String)> },
     /// A save / publish to Roblox (maybe creating the place first).
     CloudSave { stage: cloud::SaveStage, vt: rustudio_account::VersionType, overwrite: bool, local: bool, universe: u64, baseline: Option<(u64, rustudio_account::VersionType)> },
     /// A place opening (live: a Team Create join).

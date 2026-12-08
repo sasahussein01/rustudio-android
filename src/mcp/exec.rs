@@ -118,6 +118,7 @@ impl Editor {
             t if t.starts_with("eclipse_") => super::eclipse::luau_args(t, a).and_then(|args| self.mcp_run_luau(&args)),
             "read_errors" | "wait_for_output" | "playtest" => self.mcp_errors_call(tool, a),
             "checkpoint" | "list_checkpoints" | "rollback" => self.mcp_checkpoints_call(tool, a),
+            "upload_asset" | "asset_info" => self.mcp_asset_call(tool, a),
             "save_to_roblox" | "publish_to_roblox" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "cloud_create_place" => self.mcp_cloud_call(tool, a),
             _ => self.mcp_call_extra(tool, a),
         };
@@ -134,7 +135,7 @@ impl Editor {
         Ok(())
     }
 
-    fn mcp_resolve(&self, p: &str) -> R<Ref> {
+    pub(crate) fn mcp_resolve(&self, p: &str) -> R<Ref> {
         tree::resolve(&self.game.doc, p)
     }
 
@@ -970,6 +971,7 @@ impl Editor {
         match op {
             Op::Cloud { .. } | Op::CloudSave { .. } => self.mcp_poll_cloud(op),
             Op::OutWait { .. } | Op::Playtest { .. } => self.mcp_poll_errors(op),
+            Op::Upload { .. } => self.mcp_poll_assets(op),
             Op::Eval { side, id, out_from, done } => {
                 if done.is_none() {
                     *done = self.mcp_eval_poll(*side, *id).map(|v| (v, 0));
@@ -1066,6 +1068,7 @@ impl Editor {
             }
             Op::Cloud { .. } | Op::CloudSave { .. } => self.mcp_cloud_timeout(op),
             Op::OutWait { .. } | Op::Playtest { .. } => self.mcp_errors_timeout(op),
+            Op::Upload { .. } => self.mcp_assets_timeout(op),
             Op::Shot { .. } => ToolResult::error("The screenshot didn't come back"),
             Op::Play { want: true } => ToolResult::error(format!("Play didn't start in 2 minutes ({}); read_output may say why", self.mcp_mode())),
             Op::Play { want: false } => ToolResult::error("Play didn't stop in a minute"),
