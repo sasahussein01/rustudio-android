@@ -542,6 +542,17 @@ impl crate::app::Editor {
             bg.errors_with_warnings = with_warnings;
             bg.errors_next = next;
             bg.errors_at = Some(Instant::now());
+            let lines: Vec<(u64, String, &'static str, String)> = self
+                .mcp
+                .output
+                .lines
+                .iter()
+                .map(|l| (l.seq, l.at.clone(), l.kind, l.text.clone()))
+                .collect();
+            let keep = lines.len().saturating_sub(5000);
+            bg.out = lines[keep..].to_vec();
+            bg.out_next = self.mcp.output.next;
+            bg.out_at = Some(Instant::now());
         }
     }
 

@@ -147,6 +147,11 @@ pub struct BgStatus {
     /// editor last saw: the stamp in every snapshot answer comes from these.
     pub snap: Option<Arc<super::snapshot::Snap>>,
     pub live_revision: u64,
+    /// The Output panel's lines as last seen by the editor: (seq, at, kind,
+    /// text). read_output answers from these in the background.
+    pub out: Vec<(u64, String, &'static str, String)>,
+    pub out_next: u64,
+    pub out_at: Option<Instant>,
 }
 
 impl Shared {
@@ -536,7 +541,7 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
     let secs = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs());
     // The same group gate a foreground call gets: the window's switches, and
     // the link's own permissions.
-    if matches!(tool, "tunnel_status" | "read_errors" | "get_tree" | "get_source" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
+    if matches!(tool, "tunnel_status" | "read_errors" | "read_output" | "get_tree" | "get_source" | "grep_scripts" | "asset_info" | "cloud_list_experiences" | "cloud_list_places" | "cloud_versions" | "upload_asset") {
         if let Some(def) = super::tools::find(tool) {
             let g = def.group;
             let open = bg.groups.contains(&g.key());
@@ -692,6 +697,33 @@ fn background_tool(shared: &Arc<Mutex<Shared>>, tool: &str, args: &J, key: &str,
                 Err(e) => ToolResult::error(e),
             }),
         },
+        "read_output" => {
+            let limit = args.get("limit").and_then(|v| v.as_f64()).map_or(200, |l| l.clamp(1.0, 5000.0) as usize);
+            let levels: Option<Vec<String>> = args.get("levels").and_then(|l| l.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_lowercase)).collect());
+            let contains = args.get("contains").and_then(|v| v.as_str()).map(str::to_lowercase);
+            let since = args.get("since").and_then(|v| v.as_u64());
+            let first = bg.out.first().map_or(bg.out_next, |l| l.0);
+            let pick = |l: &&(u64, String, &'static str, String)| {
+                levels.as_ref().is_none_or(|lv| lv.iter().any(|x| x == l.2)) && contains.as_ref().is_none_or(|c| l.3.to_lowercase().contains(c))
+            };
+            let lines: Vec<&(u64, String, &'static str, String)> = match since {
+                Some(seq) => bg.out.iter().filter(|l| l.0 >= seq).filter(pick).take(limit).collect(),
+                None => {
+                    let all: Vec<&(u64, String, &'static str, String)> = bg.out.iter().filter(pick).collect();
+                    all[all.len().saturating_sub(limit)..].to_vec()
+                }
+            };
+            let next = match (since, lines.last()) {
+                (Some(_), Some(l)) if lines.len() == limit => l.0 + 1,
+                _ => bg.out_next,
+            };
+            Some(ToolResult::json(&json!({
+                "lines": lines.iter().map(|l| json!({ "seq": l.0, "at": l.1, "level": l.2, "text": l.3 })).collect::<Vec<_>>(),
+                "next": next,
+                "dropped": since.is_some_and(|s| s < first),
+                "snapshot": { "age_seconds": secs(bg.out_at), "complete": foreground },
+            })))
+        }
         _ => None,
     }
 }
